@@ -42,8 +42,6 @@ A refused call never reaches the server. Everything else is forwarded byte for b
 
 ## Quickstart
 
-> **Not on PyPI yet.** Until v0.1.0 is published, replace `uvx reckon-proxy` with `uvx --from git+https://github.com/SidScott1410/reckon-proxy reckon-proxy`.
-
 **Claude Code**
 
 ```bash
