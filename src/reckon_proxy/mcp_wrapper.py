@@ -45,14 +45,22 @@ def log(message: str) -> None:
     print(f"[reckon-proxy] {message}", file=sys.stderr, flush=True)
 
 
-def _digest(value: Any) -> str:
+def digest(value: Any) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
-def _error_digest(payload: Any) -> str:
+def error_digest_of(payload: Any) -> str:
     if isinstance(payload, dict):
         payload = {k: v for k, v in payload.items() if k != "_meta"}
     return hashlib.sha256(_VOLATILE.sub("~", canonical(payload)).encode()).hexdigest()
+
+
+def loop_warning(tool: str, failures: int) -> str:
+    return (
+        f"[reckon-proxy] Loop detected: this exact call to '{tool}' has now failed {failures} times "
+        "in a row with the same error. Sending it again unchanged is unlikely to help. Re-read the error, then "
+        "change the arguments, fix the cause, or try another approach."
+    )
 
 
 def _encode(message: dict[str, Any]) -> bytes:
@@ -161,7 +169,7 @@ class Guard:
         if not isinstance(name, str):
             return None, self._reply(request_id, -32602, "tools/call needs a tool name")
         now = self._clock()
-        key = (name, _digest(args or {}))
+        key = (name, digest(args or {}))
         cost = self.config.costs.get(name, self.config.default_cost)
 
         def refuse(reason: str, code: int, message: str, **data: Any) -> tuple[None, bytes | None]:
@@ -235,15 +243,11 @@ class Guard:
                 self._active.pop(call.key, None)
                 return line
             tool.failed += 1
-            streak = self._on_failure(call, _error_digest(result if tool_failed else error), now)
+            streak = self._on_failure(call, error_digest_of(result if tool_failed else error), now)
             if not self._looping(streak):
                 return line
 
-        warning = (
-            f"[reckon-proxy] Loop detected: this exact call to '{call.tool}' has now failed {streak.failures} times "
-            "in a row with the same error. Sending it again unchanged is unlikely to help. Re-read the error, then "
-            "change the arguments, fix the cause, or try another approach."
-        )
+        warning = loop_warning(call.tool, streak.failures)
         log(f"loop: {call.tool} failed {streak.failures} times with the same error")
         if tool_failed:
             content = result.get("content")

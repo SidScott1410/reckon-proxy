@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "reckon-proxy"
 version = "0.1.1"
-description = "A stdio proxy for any MCP server: hard dollar budgets, loop breaking, tool and path policy, and a spend receipt."
+description = "Hard dollar budgets, loop breaking and spend receipts for AI agents: a stdio proxy for MCP servers and a local gateway for LLM APIs."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

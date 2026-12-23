@@ -15,7 +15,7 @@ uvx reckon-proxy wrap --budget-usd 2.00 --max-repeats 3 -- npx -y @modelcontextp
 
 Everything after `--` is the server you already run. The agent sees the same tools and gets the same replies, until a call would break a rule.
 
-[Quickstart](#quickstart) · [What it does](#what-it-does) · [Why a proxy](#why-a-proxy-and-not-the-transcript) · [Limits](#limits) · [Roadmap](#roadmap)
+[Quickstart](#quickstart) · [What it does](#what-it-does) · [Gateway](#gateway-model-spend) · [Why a proxy](#why-a-proxy-and-not-the-transcript) · [Limits](#limits) · [Roadmap](#roadmap)
 
 ## How it fits
 
@@ -149,12 +149,48 @@ The first three carry `error.data.reason`, so a client can tell them apart witho
 | Works with | Claude Code | any client that speaks MCP over stdio |
 | Depends on | a private format that changes | a published protocol |
 | Can act | after the call is recorded | before the call is made |
-| Sees model tokens | **yes** | no, until the v0.2.0 gateway |
+| Sees model tokens | **yes** | not with `wrap`; the [gateway](#gateway-model-spend) does |
 | Sees built-in tools (shell, edit) | **yes** | no, only MCP tools |
 
 The last two rows are real advantages for transcripts. If you use Claude Code, run both.
 
+## Gateway: model spend
+
+`wrap` sees tool calls. `gateway` sees the model calls themselves, so it can count real tokens and real dollars.
+
+```bash
+reckon-proxy gateway --budget-usd 5 --receipt-out gateway-receipt.json
+```
+
+Then, in another terminal, point a client at it:
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:4810 claude
+```
+
+OpenAI clients take `OPENAI_BASE_URL=http://127.0.0.1:4810/v1`. It proxies `/v1/messages` and `/v1/chat/completions`, streaming or not, and listens on this machine only. Your client's own credentials go through to the provider. The gateway doesn't store or log them.
+
+**Metering.** Costs come from the token counts in each reply: input, output, cache reads, and 5-minute and 1-hour cache writes, at list prices checked on 2026-12-23. Long-prompt rates, fast mode, web searches and hidden steps such as compaction are included. Set your own with `--price MODEL=IN,OUT[,CACHED]` in dollars per million tokens, or add `--live-prices` to fetch current ones through [tokenprice](https://github.com/SidScott1410/tokenprice), if you have it installed.
+
+**Budget.** Before forwarding, it estimates the cost of the input at the uncached price and holds that amount. If the total would pass the cap, the client gets a `429` that says the limit is yours and not the provider's, marked so that SDKs don't retry it. With a budget set, a model without a known price is refused.
+
+**Loops.** The same rule as `wrap`, but it covers built-in tools too, because every tool result passes through. The third identical failure gets the warning. `--on-loop block` stops the request after the next one, until you step in.
+
+**Receipt.** Ctrl-C prints the total and writes tokens and cost per model. `reckon-proxy verify` checks it.
+
+What to know first:
+
+- **A reply can pass the cap.** Its length isn't known in advance, so requests already accepted run to the end. The next one is refused.
+- **Near the cap it's cautious.** The estimate assumes nothing is cached, so a long cached conversation can be refused a little before the budget is really gone.
+- **On a Claude subscription, the dollars are what the API would have charged**, not your bill.
+- **Codex CLI doesn't work with it yet.** It only speaks the Responses API (`/v1/responses`), which the gateway refuses rather than forward unmetered.
+- **Chat Completions has no error flag on tool results**, so there a failure is a result that starts like one (`Error:`, `Traceback`, `exit code 1`). Anthropic's flag is used as is.
+- **What's tested:** a mock provider, the official `anthropic` and `openai` Python SDKs, and headless Claude Code, all without paid calls. Cursor, Windsurf and LangGraph are untested.
+
 ## Limits
+
+These are about `wrap`.
+
 
 - **It sees one MCP server.** An agent's built-in shell and editor don't go through MCP, so nothing here meters or stops them.
 - **It's a guardrail, not a sandbox.** Policy checks what a call says. It doesn't parse shell commands inside a string, or watch what the server does.
@@ -168,7 +204,8 @@ The last two rows are real advantages for transcripts. If you use Claude Code, r
 | Version | What | Status |
 |---|---|---|
 | **v0.1.0** | `wrap`: the stdio proxy on this page | built |
-| **v0.2.0** | `gateway`: an HTTP proxy for the Anthropic and OpenAI APIs. Real token prices from [tokenprice](https://github.com/SidScott1410/tokenprice), placement from [berth-placement](https://pypi.org/project/berth-placement/), one budget across models and tools | next |
+| **v0.2.0** | `gateway`: an HTTP proxy for the Anthropic and OpenAI APIs, with real token prices | built |
+| **next** | The Responses API, for Codex CLI. One budget across `gateway` and `wrap`. Placement from [berth-placement](https://pypi.org/project/berth-placement/) | planned |
 | **v0.3.0** | Policy that understands code: AST and Semgrep checks on proposed changes, tried in a throwaway git worktree first | planned |
 | **v0.4.0** | A router that predicts how hard a task is and picks the cheapest model likely to finish it | research |
 
@@ -179,6 +216,6 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/pytest && .venv/bin/ruff check .
 ```
 
-The tests run a real proxy process against a mock server. They need no network and no API key.
+The tests run real proxy processes against mock servers. They need no network and no API key.
 
 Apache-2.0. Built by [Sidney Scott](https://www.sidney.fyi) at Reckon Research.

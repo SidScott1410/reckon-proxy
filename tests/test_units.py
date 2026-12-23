@@ -116,8 +116,3 @@ def test_bad_arguments_exit_2(argv, capsys):
     with pytest.raises(SystemExit) as exc:
         main(argv)
     assert exc.value.code == 2
-
-
-def test_gateway_says_it_does_not_exist_yet(capsys):
-    assert main(["gateway"]) == 2
-    assert "v0.2.0" in capsys.readouterr().err
