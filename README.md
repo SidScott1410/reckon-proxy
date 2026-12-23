@@ -213,8 +213,8 @@ These are about `wrap`.
 |---|---|---|
 | **v0.1.0** | `wrap`: the stdio proxy on this page | built |
 | **v0.2.0** | `gateway`: an HTTP proxy for the Anthropic and OpenAI APIs, with real token prices | built |
-| **next** | The Responses API, for Codex CLI | built, not released |
-| | One budget across `gateway` and `wrap`. Placement from [berth-placement](https://pypi.org/project/berth-placement/) | planned |
+| **v0.2.1** | The Responses API, for Codex CLI | built |
+| **next** | One budget across `gateway` and `wrap`. Placement from [berth-placement](https://pypi.org/project/berth-placement/) | planned |
 | **v0.3.0** | Policy that understands code: AST and Semgrep checks on proposed changes, tried in a throwaway git worktree first | planned |
 | **v0.4.0** | A router that predicts how hard a task is and picks the cheapest model likely to finish it | research |
 
