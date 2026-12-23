@@ -1,3 +1,3 @@
-"""A stdio proxy that puts budgets, loop breaking and policy in front of any MCP server."""
+"""Budgets, loop breaking and policy for AI agents: a stdio proxy for MCP servers and a gateway for LLM APIs."""
 
 __version__ = "0.2.0"

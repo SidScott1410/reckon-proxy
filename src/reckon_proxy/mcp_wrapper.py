@@ -38,6 +38,8 @@ _VOLATILE = re.compile(
     r"|\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b"
     r"|\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d:?\d\d)?"
     r"|\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?)\b"
+    r"|\bchunk[ _]id\W+\w+|\bwall_time_seconds\W+[\d.e-]+",  # Codex CLI puts these on every result
+    re.IGNORECASE,
 )
 
 
@@ -150,6 +152,14 @@ class Guard:
             return None, _error(None, -32600, "reckon-proxy: invalid request id")
         if not isinstance(params, dict):
             return None, self._reply(request_id, -32602, "params must be an object")
+        try:
+            return self._decide(line, method, request_id, params)
+        except RecursionError:
+            return None, self._reply(request_id, -32602, "params are nested too deeply")
+
+    def _decide(
+        self, line: bytes, method: str, request_id: Any, params: dict[str, Any]
+    ) -> tuple[bytes | None, bytes | None]:
         with self._lock:
             if method == "resources/read":
                 if why := self.config.policy.check_paths({"uri": params.get("uri")}):
@@ -221,6 +231,12 @@ class Guard:
     # server -> client
 
     def on_server(self, line: bytes) -> bytes:
+        try:
+            return self._on_reply(line)
+        except RecursionError:  # an error nested too deeply to compare
+            return line
+
+    def _on_reply(self, line: bytes) -> bytes:
         try:
             msg = json.loads(line)
         except (ValueError, RecursionError):

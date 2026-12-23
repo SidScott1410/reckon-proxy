@@ -1,8 +1,8 @@
-"""A local HTTP gateway for the Anthropic Messages and OpenAI Chat Completions APIs.
+"""A local HTTP gateway for the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses APIs.
 
 It holds no credentials: the client's own headers go through to the provider and are never logged or stored.
 Requests and replies pass through unchanged, apart from two edits to requests (a loop warning, and asking OpenAI
-to report streaming usage) and the usage chunk that the second one adds, which is taken out again.
+to report Chat Completions streaming usage) and the usage chunk that the second one adds, which is taken out again.
 """
 
 from __future__ import annotations
@@ -39,10 +39,16 @@ from .pricing import (
     cost,
     key,
     openai_charges,
+    responses_charges,
 )
 
-ANTHROPIC, OPENAI = "anthropic", "openai"
-METERED = {"/v1/messages": ANTHROPIC, "/v1/chat/completions": OPENAI}
+ANTHROPIC, OPENAI, RESPONSES = "anthropic", "openai", "openai-responses"
+METERED = {
+    "/v1/messages": ANTHROPIC,
+    "/v1/chat/completions": OPENAI,
+    "/v1/responses": RESPONSES,
+    "/v1/responses/compact": RESPONSES,
+}
 FREE_POSTS = {"/v1/messages/count_tokens": ANTHROPIC}
 
 UPSTREAM_TIMEOUT_S = 600.0  # between bytes, and the official SDKs' own default
@@ -68,6 +74,19 @@ class Config:
 
 
 @dataclass
+class _Turn:
+    """A tool call, or the result of one."""
+
+    index: int  # of the message or item it is in
+    call_id: Any
+    name: str = ""
+    args: Any = None
+    holder: dict[str, Any] | None = None  # for a result, the block, message or item that has it
+    field: str = "content"  # and where in there
+    failed: bool = False
+
+
+@dataclass
 class Failure:
     """A failed tool result that is at least the `max_repeats`th identical one in a row."""
 
@@ -75,23 +94,36 @@ class Failure:
     args_digest: str
     error_digest: str
     count: int
-    latest: bool  # it came after the model's last turn
-    holder: dict[str, Any]  # the block or message whose content is the result
+    latest: bool  # nobody, model or person, has said anything since
+    holder: dict[str, Any]
+    field: str
 
 
 _LOOKS_FAILED = re.compile(
     r"\s*(?:\W{0,3}(?:error|fail(?:ed|ure)?|fatal|exception|traceback)\b"
     r"|[\w.]*(?:error|exception):"
-    r"|(?:command |process )?exit(?:ed)?(?: with)?(?: code| status)?:? *[1-9]"
+    r"|(?:command |process )?exit(?:ed)?(?: with)?(?: code| status)?:? *-?[1-9]"
+    r"|\{[^{}]{0,200}?\"exit_code\": ?-?[1-9]"
     r"|\{\s*\"(?:error|is_?error)\"\s*:\s*(?!null|false|\"\"))",
     re.IGNORECASE,
 )
+# What Codex CLI puts above a command's output, and above a script's in the code mode its newer models use
+_CODEX_HEADER = re.compile(r"(?:Chunk ID: \w+\n|Script completed\n)?Wall time:? [\d.]+ seconds\n(?:Output:\n+)?")
+
+
+def _list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
 
 
 def _text(content: Any) -> str:
     if isinstance(content, list):
         return "\n".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
     return content if isinstance(content, str) else ""
+
+
+def _looks_failed(content: Any) -> bool:
+    text = _text(content)
+    return text.startswith("Script failed\n") or bool(_LOOKS_FAILED.match(_CODEX_HEADER.sub("", text, count=1)))
 
 
 def _without_cache_marks(value: Any) -> Any:
@@ -110,56 +142,96 @@ def _arguments(raw: Any) -> Any:
     return raw
 
 
-def _tool_turns(api: str, messages: list[Any]) -> Iterator[tuple[str, int, dict[str, Any]]]:
-    """("call" or "result", message index, block) in conversation order, for either API."""
-    for index, message in enumerate(messages):
-        if not isinstance(message, dict):
+def _anthropic_turns(index: int, message: dict[str, Any]) -> Iterator[_Turn]:
+    for block in _list(message.get("content")):
+        if not isinstance(block, dict):
             continue
-        if api == OPENAI:
-            if message.get("role") == "tool":
-                yield "result", index, message
-            for call in message.get("tool_calls") or []:
-                if isinstance(call, dict):
-                    yield "call", index, call
-        elif isinstance(message.get("content"), list):
-            for block in message["content"]:
-                if isinstance(block, dict) and block.get("type") in ("tool_use", "tool_result"):
-                    yield ("call" if block["type"] == "tool_use" else "result"), index, block
+        if block.get("type") == "tool_use":
+            yield _Turn(index, block.get("id"), str(block.get("name")), block.get("input"))
+        elif block.get("type") == "tool_result":
+            yield _Turn(index, block.get("tool_use_id"), holder=block, failed=block.get("is_error") is True)
+
+
+def _chat_turns(index: int, message: dict[str, Any]) -> Iterator[_Turn]:
+    if message.get("role") == "tool":
+        # There is no error flag, so a failure is a result that opens like one.
+        yield _Turn(index, message.get("tool_call_id"), holder=message, failed=_looks_failed(message.get("content")))
+    for call in _list(message.get("tool_calls")):
+        if isinstance(call, dict):
+            function = call.get("function")
+            function = function if isinstance(function, dict) else {}
+            yield _Turn(index, call.get("id"), str(function.get("name")), _arguments(function.get("arguments")))
+
+
+# The Responses API: which field of each kind of call holds what was asked for
+_RESPONSES_CALLS = {
+    "function_call": "arguments", "custom_tool_call": "input", "shell_call": "action", "apply_patch_call": "operation",
+}  # fmt: skip
+
+
+def _responses_turns(index: int, item: dict[str, Any]) -> Iterator[_Turn]:
+    kind, call_id, output = str(item.get("type")), item.get("call_id"), item.get("output")
+    if kind in _RESPONSES_CALLS:
+        yield _Turn(index, call_id, str(item.get("name") or kind), _arguments(item.get(_RESPONSES_CALLS[kind])))
+        return
+    if kind in ("function_call_output", "custom_tool_call_output"):
+        failed = _looks_failed(output)
+    elif kind == "apply_patch_call_output":
+        failed = item.get("status") == "failed"
+    elif kind == "shell_call_output" and isinstance(output, list):
+        outcomes = [part.get("outcome") for part in output if isinstance(part, dict)]
+        failed = any(isinstance(o, dict) and (o.get("type") == "timeout" or o.get("exit_code")) for o in outcomes)
+    else:
+        return
+    yield _Turn(index, call_id, holder=item, field="output", failed=failed)
+
+
+_TURNS = {ANTHROPIC: _anthropic_turns, OPENAI: _chat_turns, RESPONSES: _responses_turns}
+
+
+def _spoke(message: dict[str, Any]) -> bool:
+    """Whether the model or the person says something here, rather than only tool results on their way back.
+
+    After a refusal Claude Code puts the person's next message in the same turn as the results. It also adds
+    reminders of its own there, which don't count.
+    """
+    role, content = message.get("role"), message.get("content")
+    if role == "user":
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [{"text": content}]
+        return any(
+            b.get("type") != "tool_result" and not str(b.get("text")).lstrip().startswith("<system-reminder>")
+            for b in blocks
+        )
+    return role == "assistant" or message.get("type") in ("reasoning", *_RESPONSES_CALLS)
 
 
 def find_loops(api: str, body: dict[str, Any], max_repeats: int) -> list[Failure]:
-    messages = body.get("messages")
+    messages = body.get("input" if api == RESPONSES else "messages")
     if max_repeats <= 0 or not isinstance(messages, list):
         return []
-    last_reply = max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "assistant"),
-                     default=-1)  # fmt: skip
-    calls: dict[Any, tuple[str, str]] = {}
+    last_spoke = max((i for i, m in enumerate(messages) if isinstance(m, dict) and _spoke(m)), default=-1)
+    turns = (t for i, m in enumerate(messages) if isinstance(m, dict) for t in _TURNS[api](i, m))
+    calls: dict[str, tuple[str, str]] = {}
     streaks: dict[tuple[str, str], tuple[str, int]] = {}
     found = []
-    for kind, index, block in _tool_turns(api, messages):
-        if kind == "call":
-            function = block.get("function") if api == OPENAI else {"name": block.get("name")}
-            function = function if isinstance(function, dict) else {}
-            args = _arguments(function.get("arguments")) if api == OPENAI else block.get("input")
-            if isinstance(block.get("id"), str):
-                calls[block["id"]] = (str(function.get("name")), digest(args or {}))
+    for turn in turns:
+        if not isinstance(turn.call_id, str):
             continue
-        call_id = block.get("tool_call_id" if api == OPENAI else "tool_use_id")
-        call = calls.get(call_id) if isinstance(call_id, str) else None
+        if turn.holder is None:
+            calls[turn.call_id] = (turn.name, digest(turn.args or {}))
+            continue
+        call = calls.get(turn.call_id)
         if call is None:
             continue
-        content = block.get("content")
-        # Chat Completions has no error flag, so there a failure is a result that opens like one.
-        failed = bool(_LOOKS_FAILED.match(_text(content))) if api == OPENAI else block.get("is_error") is True
-        if not failed:
+        if not turn.failed:
             streaks.pop(call, None)
             continue
-        error = error_digest_of(_without_cache_marks(content))
+        error = error_digest_of(_without_cache_marks(turn.holder.get(turn.field)))
         previous, count = streaks.get(call, ("", 0))
         count = count + 1 if previous == error else 1
         streaks[call] = (error, count)
         if count >= max_repeats:
-            found.append(Failure(*call, error, count, index > last_reply, block))
+            found.append(Failure(*call, error, count, turn.index > last_spoke, turn.holder, turn.field))
     return found
 
 
@@ -170,11 +242,16 @@ def add_warnings(loops: list[Failure]) -> None:
     changed, and prompt caches need the same prefix, so each warning has to come back in the same place every turn.
     """
     for loop in loops:
-        warning, content = loop_warning(loop.tool, loop.count), loop.holder.get("content")
-        if isinstance(content, list):
-            loop.holder["content"] = [*content, {"type": "text", "text": warning}]
+        warning, content = loop_warning(loop.tool, loop.count), loop.holder.get(loop.field)
+        if loop.holder.get("type") == "shell_call_output" and isinstance(content, list):
+            # Its parts have a fixed shape, so the warning goes where an error would.
+            last = next(part for part in reversed(content) if isinstance(part, dict))
+            last["stderr"] = f"{last.get('stderr') or ''}\n\n{warning}".lstrip()
+        elif isinstance(content, list):
+            kind = "input_text" if loop.field == "output" else "text"
+            loop.holder[loop.field] = [*content, {"type": kind, "text": warning}]
         else:
-            loop.holder["content"] = f"{content}\n\n{warning}" if content else warning
+            loop.holder[loop.field] = f"{content}\n\n{warning}" if content else warning
 
 
 # Money.
@@ -192,13 +269,13 @@ def estimate_prompt_tokens(body: dict[str, Any]) -> int:
                 return 0
             return len(value)
         if isinstance(value, dict):
-            if value.get("type") == "base64" and "data" in value:
+            if "data" in value and (value.get("type") == "base64" or "format" in value):  # an image, or audio
                 images += 1
                 return 0
             return sum(len(k) + size(v) for k, v in value.items())
         return sum(size(v) for v in value) if isinstance(value, list) else 4
 
-    chars = sum(size(body.get(k)) for k in ("system", "tools", "messages") if k in body)
+    chars = sum(size(body.get(k)) for k in ("system", "instructions", "tools", "messages", "input") if k in body)
     return chars // _CHARS_PER_TOKEN + images * _IMAGE_TOKENS
 
 
@@ -241,8 +318,9 @@ class Ledger:
             budget, committed = self.config.budget_usd, self._committed()
             if budget is not None and (committed >= budget or committed + usd > budget):
                 self.blocked["budget"] += 1
+                state = "is used up" if committed >= budget else "can't cover this request"
                 raise OverBudget(
-                    f"the ${budget} budget set for this reckon-proxy gateway is used up: ${committed:.4f} is spent or "
+                    f"the ${budget} budget set for this reckon-proxy gateway {state}: ${committed:.4f} is spent or "
                     f"in flight, and this request needs at least about ${usd:.4f} for its input. The user set this "
                     "limit on their own machine. It is not a provider rate limit, so retrying won't help."
                 )
@@ -355,8 +433,9 @@ class Ledger:
 class Meter:
     """Follows one reply and knows what it has cost so far."""
 
-    def __init__(self, api: str, book: PriceBook, model: str) -> None:
-        self.api, self._book, self._model = api, book, model
+    def __init__(self, api: str, book: PriceBook, model: str, tools: Any = None) -> None:
+        self.api, self._book, self._model, self._tools = api, book, model, tools
+        self._items: list[Any] = []  # what the Responses API has produced, for the hosted tools billed per call
         self._raw: dict[str, Any] = {}
         self._tier: Any = None
         self._chars = 0
@@ -365,19 +444,30 @@ class Meter:
     def message(self, body: Any) -> None:
         """A whole reply, or an object shaped like one."""
         if isinstance(body, dict):
-            self._model = body.get("model") or self._model if self.api == ANTHROPIC else self._model
+            if self.api == ANTHROPIC and isinstance(body.get("model"), str):
+                self._model = body["model"] or self._model
             self._tier = body.get("service_tier") or self._tier
             if isinstance(body.get("usage"), dict):
                 self._raw.update({k: v for k, v in body["usage"].items() if v is not None})
                 self.final = True
+            if self.api == RESPONSES:
+                self._raw.update({"tool_usage": body["tool_usage"]} if self._raw and body.get("tool_usage") else {})
+                output = body.get("output")
+                if isinstance(output, list) and len(output) >= len(self._items):
+                    self._items = output
 
     def event(self, data: Any) -> None:
         if not isinstance(data, dict):
             return
         if self.api == OPENAI:
             self.message(data)
-            for choice in data.get("choices") or []:
+            for choice in _list(data.get("choices")):
                 self._count(choice.get("delta") if isinstance(choice, dict) else None)
+        elif self.api == RESPONSES:
+            self.message(data.get("response"))  # on created, completed, incomplete and failed
+            self._count(data.get("delta"))
+            if data.get("type") == "response.output_item.done":
+                self._items.append(data.get("item"))
         elif data.get("type") == "message_start":
             self.message(data.get("message"))
             self.final = False
@@ -403,10 +493,13 @@ class Meter:
             return []
         raw = self._raw
         if not self.final:  # cut off mid-reply: go by the text that did arrive
-            name = "output_tokens" if self.api == ANTHROPIC else "completion_tokens"
-            raw = {**raw, name: max(raw.get(name) or 0, self._chars // _CHARS_PER_TOKEN)}
+            name = "completion_tokens" if self.api == OPENAI else "output_tokens"
+            so_far = raw.get(name) if isinstance(raw.get(name), int) else 0
+            raw = {**raw, name: max(so_far, self._chars // _CHARS_PER_TOKEN)}
         if self.api == ANTHROPIC:
             return anthropic_charges(self._book, self._model, raw)
+        if self.api == RESPONSES:
+            return responses_charges(self._book, self._model, raw, self._tier, self._items, self._tools)
         return openai_charges(self._book, self._model, raw, self._tier)
 
     def with_guess(self, held: list[Charge]) -> list[Charge]:
@@ -445,12 +538,18 @@ def error_body(api: str, status: int, code: str, message: str) -> dict[str, Any]
     kind = _KINDS.get(status, "invalid_request_error" if status < 500 else "api_error")
     if api == ANTHROPIC:
         return {"type": "error", "error": {"type": kind, "message": f"reckon-proxy: {message}", "code": code}}
+    if api == RESPONSES and status == 429:
+        # Codex CLI shows only "exceeded retry limit" for a 429, except for this pair, which it reads as a gateway's
+        # own spending limit: it stops and shows the message as written.
+        return {"error": {"type": "usage_limit_reached", "code": "spend_limit_reached", "reason": code,
+                          "message": f"reckon-proxy: {message}"}}  # fmt: skip
     return {"error": {"type": kind, "message": f"reckon-proxy: {message}", "code": code, "param": None}}
 
 
 def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
     config = ledger.config
-    upstreams = {ANTHROPIC: urlsplit(config.anthropic_upstream), OPENAI: urlsplit(config.openai_upstream)}
+    openai = urlsplit(config.openai_upstream)
+    upstreams = {ANTHROPIC: urlsplit(config.anthropic_upstream), OPENAI: openai, RESPONSES: openai}
     tls = ssl.create_default_context()
 
     class Handler(BaseHTTPRequestHandler):
@@ -472,12 +571,13 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(body)
 
         def _refuse(self, api: str, status: int, code: str, message: str) -> None:
-            """Our own errors. Marked as not worth retrying, because SDKs retry a 429 by default."""
+            """Our own errors. Marked as not worth retrying, because SDKs retry a 429 by default.
+
+            There is no Retry-After, because Codex CLI and others would sit and wait for however long it says.
+            """
             log(f"refused ({status} {code}): {message}")
             body = json.dumps(error_body(api, status, code, message)).encode()
             headers = [("Content-Type", "application/json"), ("x-should-retry", "false")]
-            if status == 429:
-                headers.append(("retry-after", "86400"))
             self._send(status, headers, body)
 
         # requests
@@ -491,7 +591,10 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 while self.rfile.readline().strip():
                     pass  # trailers
                 return b"".join(parts)
-            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0:
+                raise ValueError("negative length")
+            return self.rfile.read(length)
 
         def _connect(self, api: str, body: bytes) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
             url = upstreams[api]
@@ -532,7 +635,21 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 return self._refuse(api, 502, "upstream_unreachable", f"could not reach the provider: {exc}")
             self._send(response.status, self._headers(response), data)
 
+        def _from_a_web_page(self) -> bool:
+            """Browsers name the page a request came from. No website has any business spending this budget."""
+            origin = urlsplit(self.headers.get("Origin") or "")
+            return origin.scheme in ("http", "https") and origin.hostname not in ("127.0.0.1", "localhost", "::1")
+
+        def _unsupported(self) -> None:
+            self.close_connection = True  # there may be a body, which nothing here reads
+            self._refuse(OPENAI, 405, "unsupported_method", f"{self.command} is not supported, only GET and POST")
+
+        do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _unsupported
+
         def do_GET(self) -> None:
+            if self.headers.get("Upgrade", "").lower() == "websocket":
+                # 426 is what makes Codex CLI go on over plain HTTP
+                return self._refuse(OPENAI, 426, "no_websockets", "WebSockets can't be metered here, use HTTP")
             claude = self.headers.get("anthropic-version") or self.headers.get("x-api-key")
             self._pass_through(ANTHROPIC if claude or self.path.startswith("/api/") else OPENAI)
 
@@ -546,6 +663,8 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self.close_connection = True
                 return self._refuse(api or OPENAI, 400, "bad_request", "could not read the request body")
+            if self._from_a_web_page():
+                return self._refuse(api or OPENAI, 403, "web_page", "requests from web pages are not accepted")
             if api is None:
                 ledger.refused("unsupported")
                 return self._refuse(
@@ -556,6 +675,13 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 )
             if path in FREE_POSTS:
                 return self._pass_through(api, raw)
+            if api == RESPONSES and self.headers.get("ChatGPT-Account-ID"):
+                ledger.refused("unsupported")
+                return self._refuse(
+                    api, 400, "chatgpt_login",
+                    "Codex is signed in with a ChatGPT plan, which has no per-token bill to meter. "
+                    "Sign in with an API key (codex login --with-api-key) or run Codex without the gateway.",
+                )  # fmt: skip
             if self.headers.get("Content-Encoding", "identity").lower() != "identity":
                 return self._refuse(api, 415, "compressed_request", "send the request body uncompressed")
             try:
@@ -564,7 +690,10 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 body = None
             if not isinstance(body, dict) or not isinstance(body.get("model"), str):
                 return self._refuse(api, 400, "bad_request", "the body must be a JSON object with a model")
-            self._metered(api, body, raw)
+            try:
+                self._metered(api, body, raw)
+            except RecursionError:  # raised while reading the request, before anything is held or sent
+                self._refuse(api, 400, "bad_request", "the body is nested too deeply")
 
         def _metered(self, api: str, body: dict[str, Any], raw: bytes) -> None:
             model = body["model"]
@@ -575,6 +704,13 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                     api, 400, "unknown_price",
                     f"there is no price for '{model}', so the budget can't cover it. "
                     f"Restart the gateway with --price {model}=IN,OUT (dollars per million tokens).",
+                )  # fmt: skip
+
+            if api == RESPONSES and body.get("background"):
+                ledger.refused("unsupported")
+                return self._refuse(
+                    api, 400, "unsupported_option",
+                    "background responses finish after the reply, so their cost can't be metered. Leave it off.",
                 )  # fmt: skip
 
             loops = find_loops(api, body, config.max_repeats)
@@ -607,7 +743,7 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 ticket = ledger.open(model, price, estimate_prompt_tokens(body))
             except OverBudget as exc:
                 return self._refuse(api, 429, "budget_exhausted", str(exc))
-            meter = Meter(api, config.book, model)
+            meter = Meter(api, config.book, model, body.get("tools"))
             try:
                 conn, response = self._connect(api, raw)
             except (OSError, http.client.HTTPException) as exc:
@@ -620,9 +756,13 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 self._relay(response, meter, ticket, hide_usage=asked)
 
         def _relay(self, response: http.client.HTTPResponse, meter: Meter, ticket: int, hide_usage: bool) -> None:
-            if response.status >= 400:
+            if response.status >= 300:
                 ledger.cancel(ticket)  # first, so a client that has gone away can't leave the hold behind
-                return self._send(response.status, self._headers(response), response.read())
+                try:
+                    data = response.read()
+                except (OSError, http.client.HTTPException):
+                    data = b""
+                return self._send(response.status, self._headers(response), data)
             if "text/event-stream" in (response.getheader("Content-Type") or ""):
                 return self._stream(response, meter, ticket, hide_usage)
             try:
@@ -694,6 +834,7 @@ def serve(port: int, ledger: Ledger) -> str:
         log(f"listening on {url}")
         log(f"  Anthropic: ANTHROPIC_BASE_URL={url}")
         log(f"  OpenAI:    OPENAI_BASE_URL={url}/v1")
+        log(f"  Codex CLI: codex -c openai_base_url={url}/v1")
         reason = signal.Signals(events.get()).name
         server.shutdown()
     ledger.close()

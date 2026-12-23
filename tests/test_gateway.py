@@ -15,7 +15,7 @@ import pytest
 from mock_upstream import Upstream
 
 from reckon_proxy.cli import main
-from reckon_proxy.gateway import Config, Ledger, OverBudget, find_loops
+from reckon_proxy.gateway import Config, Ledger, OverBudget, estimate_prompt_tokens, find_loops
 from reckon_proxy.pricing import Charge, Usage
 
 OPUS, GPT = "claude-opus-5-6", "gpt-4.1"
@@ -23,6 +23,9 @@ OPUS, GPT = "claude-opus-5-6", "gpt-4.1"
 OPUS_USD = 0.004 + 0.005 + 0.016 + 0.010 + 0.004
 # uncached 2000 x $2, cached 8000 x $0.50, output 500 x $8
 GPT_USD = 0.004 + 0.004 + 0.004
+SOL = "gpt-6.2-sol"
+# uncached 2000 x $2, cached 6000 x $0.10, written 2000 x $2.50, output 500 x $10
+SOL_USD = 0.004 + 0.0006 + 0.005 + 0.005
 
 
 class Gateway:
@@ -61,11 +64,20 @@ class Gateway:
         body = {"model": GPT, "messages": messages or [{"role": "user", "content": "hi"}], **extra}
         return self.post("/v1/chat/completions", body, {"Authorization": "Bearer k-123"})
 
+    def codex(self, items=None, **extra):
+        body = {"model": SOL, "input": items or "hi", "store": False, **extra}
+        return self.post("/v1/responses", body, {"Authorization": "Bearer k-123"})
+
     def stop(self, sig=signal.SIGTERM):
         self.proc.send_signal(sig)
         assert self.proc.wait(timeout=10) == 0
         self._reader.join(timeout=5)
         return json.loads(self.receipt_path.read_text())
+
+
+def read_until(response, text):
+    while text not in (line := response.readline()):
+        assert line, "the stream ended early"
 
 
 @pytest.fixture
@@ -141,6 +153,106 @@ def test_openai_client_that_asks_for_usage_still_gets_it(gateway):
     assert b'"prompt_tokens": 10000' in data
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_responses_api_is_forwarded_unchanged_and_priced_exactly(gateway, upstream, stream):
+    g = gateway()
+    response, data = g.codex(stream=stream)
+    assert response.status == 200
+    assert upstream.requests[0]["body"] == {"model": SOL, "input": "hi", "store": False, "stream": stream}
+    if stream:
+        assert data.count(b"event: ") == 3 and b"response.completed" in data
+    receipt = g.stop()
+    assert receipt["spent_usd"] == pytest.approx(SOL_USD, abs=1e-12)
+    assert receipt["requests"]["estimated"] == 0
+    assert receipt["models"][SOL]["cache_write_short_tokens"] == 2000
+
+
+def test_responses_variants_are_metered_too(gateway, upstream):
+    g = gateway()
+    upstream.extra = {"status": "incomplete"}
+    g.codex(stream=True)
+    upstream.extra = {"object": "response.compaction"}
+    assert g.post("/v1/responses/compact", {"model": SOL, "input": []})[0].status == 200
+    receipt = g.stop()
+    assert receipt["spent_usd"] == pytest.approx(2 * SOL_USD, abs=1e-12) and receipt["requests"]["estimated"] == 0
+
+
+def test_hosted_tools_seen_only_in_the_stream_are_charged(gateway, upstream):
+    upstream.item = {"type": "web_search_call", "action": {"type": "search"}}
+    g = gateway()
+    g.codex(stream=True)
+    assert g.stop()["spent_usd"] == pytest.approx(SOL_USD + 0.01, abs=1e-12)
+
+
+def test_a_redirect_costs_nothing(gateway, upstream):
+    upstream.status = 307
+    g = gateway()
+    assert g.claude([{"role": "user", "content": "x" * 40_000}])[0].status == 307
+    assert g.stop()["spent_usd"] == 0
+
+
+def test_a_negative_length_is_refused_at_once(gateway):
+    conn = http.client.HTTPConnection("127.0.0.1", gateway().port, timeout=3)
+    conn.request("POST", "/v1/messages", headers={"Content-Length": "-1"})
+    assert conn.getresponse().status == 400
+
+
+def test_base64_is_not_counted_as_text():
+    audio = {"type": "input_audio", "input_audio": {"data": "A" * 1_000_000, "format": "wav"}}
+    image = {"type": "input_image", "image_url": "data:image/png;base64," + "A" * 1_000_000}
+    for block in (audio, image):
+        assert estimate_prompt_tokens({"messages": [{"role": "user", "content": [block]}]}) < 2000
+
+
+def test_a_response_that_failed_without_usage_is_estimated(gateway, upstream):
+    upstream.extra = {"status": "failed", "usage": None}
+    g = gateway()
+    g.codex([{"role": "user", "content": "x" * 40_000}], stream=True)
+    receipt = g.stop()
+    # about 10k input tokens, and the 400 characters that arrived
+    assert receipt["spent_usd"] == pytest.approx(0.02 + 100 * 10 / 1e6, rel=0.01)
+    assert receipt["requests"]["estimated"] == 1
+
+
+@pytest.mark.parametrize(
+    "headers, extra, status, code",
+    [
+        ({}, {"background": True}, 400, "unsupported_option"),
+        ({"ChatGPT-Account-ID": "a"}, {}, 400, "chatgpt_login"),
+        ({"Origin": "https://evil.example"}, {}, 403, "web_page"),
+    ],
+)
+def test_requests_that_cannot_be_metered_are_not_sent(gateway, upstream, headers, extra, status, code):
+    response, data = gateway().post("/v1/responses", {"model": SOL, "input": "hi", **extra}, headers)
+    assert response.status == status and json.loads(data)["error"]["code"] == code
+    assert upstream.requests == []
+
+
+def test_websockets_are_turned_down_so_codex_uses_http(gateway, upstream):
+    conn = http.client.HTTPConnection("127.0.0.1", gateway().port, timeout=10)
+    conn.request("GET", "/v1/responses", headers={"Connection": "Upgrade", "Upgrade": "websocket"})
+    assert conn.getresponse().status == 426 and upstream.requests == []
+
+
+@pytest.mark.parametrize("depth", [2000, 100_000])
+def test_a_deeply_nested_body_is_refused_not_dropped(gateway, upstream, depth):
+    body = json.dumps({"model": OPUS, "messages": "@"}).replace('"@"', "[" * depth + "]" * depth)
+    conn = http.client.HTTPConnection("127.0.0.1", gateway().port, timeout=10)
+    conn.request("POST", "/v1/messages", body)
+    assert conn.getresponse().status == 400 and upstream.requests == []
+
+
+def test_odd_shapes_pass_through_without_a_crash(gateway, upstream):
+    """Whether they are valid is for the provider to say, and an odd reply must not leave its hold behind."""
+    g = gateway("--budget-usd", "1")
+    assert g.codex([{"type": ["x"], "call_id": {}}, 5, None])[0].status == 200
+    assert g.gpt([{"role": "assistant", "tool_calls": 5}])[0].status == 200
+    upstream.usage = {"output_tokens": "many"}
+    upstream.extra = {"output": [{"type": {}}, 7], "tool_usage": []}
+    assert g.codex(stream=True)[0].status == 200
+    assert g.stop()["requests"]["forwarded"] == 3
+
+
 def test_events_arrive_as_they_are_produced(gateway, upstream):
     upstream.stall.set()
     conn, response = gateway().open("/v1/messages", {"model": OPUS, "messages": [], "stream": True})
@@ -174,8 +286,7 @@ def test_client_hanging_up_mid_stream_is_still_charged(gateway, upstream):
     upstream.stall.set()
     g = gateway()
     conn, response = g.open("/v1/messages", {"model": OPUS, "messages": [], "stream": True})
-    while b"content_block_delta" not in response.readline():
-        pass
+    read_until(response, b"content_block_delta")
     response.close()
     conn.close()
     upstream.stall.clear()
@@ -197,7 +308,7 @@ def test_free_and_unmetered_endpoints(gateway, upstream):
     assert conn.getresponse().status in (200, 501)
     conn.close()
     before = len(upstream.requests)
-    response, data = g.post("/v1/responses", {"model": GPT})
+    response, data = g.post("/v1/embeddings", {"model": GPT})
     assert response.status == 404 and json.loads(data)["error"]["code"] == "unsupported_endpoint"
     assert len(upstream.requests) == before
     assert g.stop()["spent_usd"] == 0
@@ -221,6 +332,17 @@ def test_budget_returns_429_before_forwarding(gateway, upstream):
     assert g.stop()["requests"]["blocked"]["budget"] == 2
 
 
+def test_codex_is_told_about_the_budget_in_a_form_it_shows(gateway, upstream):
+    """Codex waits out a Retry-After, and hides the message of any other 429."""
+    g = gateway("--budget-usd", "0.0001")
+    response, data = g.codex([{"role": "user", "content": "x" * 4000}])
+    error = json.loads(data)["error"]
+    assert (response.status, error["type"], error["code"]) == (429, "usage_limit_reached", "spend_limit_reached")
+    assert error["reason"] == "budget_exhausted" and "$0.0001 budget" in error["message"]
+    assert response.getheader("retry-after") is None and response.getheader("x-should-retry") == "false"
+    assert upstream.requests == []
+
+
 def test_budget_refuses_a_prompt_that_cannot_fit(gateway, upstream):
     g = gateway("--budget-usd", "0.05")
     assert g.claude([{"role": "user", "content": "x" * 100_000}])[0].status == 429  # about 25k tokens, $0.10
@@ -231,8 +353,7 @@ def test_budget_holds_requests_in_flight(gateway, upstream):
     upstream.stall.set()
     g = gateway("--budget-usd", "0.035")
     conn, response = g.open("/v1/messages", {"model": OPUS, "messages": [], "stream": True})
-    while b"content_block_delta" not in response.readline():
-        pass  # $0.035 of input is now reported but not settled
+    read_until(response, b"content_block_delta")  # $0.035 of input is now reported but not settled
     assert g.claude()[0].status == 429
     conn.close()
 
@@ -331,6 +452,85 @@ def test_openai_loops(gateway, upstream):
     assert warned(upstream.requests[1]) == [False, False, False]
 
 
+def codex_turns(outputs, call=None):
+    items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix it"}]}]
+    for i, output in enumerate(outputs):
+        what = call or {"type": "function_call", "name": "exec_command", "arguments": '{"cmd": "pytest"}'}
+        items += [{**what, "call_id": f"c{i}"},
+                  {"type": what["type"] + "_output", "call_id": f"c{i}", **output}]  # fmt: skip
+    return items
+
+
+CODE = {"type": "custom_tool_call", "name": "exec", "input": "text(await tools.exec_command({cmd: 'pytest'}))"}
+
+
+def command(i, code=1):  # as Codex CLI 0.180 sends it for gpt-5.5
+    return {"output": f"Chunk ID: 6edf{i}a\nWall time: 0.00{i}2 seconds\nProcess exited with code {code}\n"
+                      f"Original token count: 11\nOutput:\nerror: boom\n"}  # fmt: skip
+
+
+def script(i, code=1):  # and in code mode, for newer models
+    result = {"chunk_id": f"6f2{i}58", "wall_time_seconds": i * 4.9e-06, "exit_code": code, "output": "boom\n"}
+    head = f"Script completed\nWall time {i}.0 seconds\nOutput:\n"
+    return {"output": [{"type": "input_text", "text": head}, {"type": "input_text", "text": json.dumps(result)}]}
+
+
+def crash(i, code=1):
+    head = f"Script {'failed' if code else 'completed'}\nWall time {i}.0 seconds\nOutput:\n"
+    return {"output": [{"type": "input_text", "text": head}, {"type": "input_text", "text": "Script error:\nboom"}]}
+
+
+def shell(i, code=1):
+    return {"output": [{"stdout": "", "stderr": "boom", "outcome": {"type": "exit", "exit_code": code}}]}
+
+
+def patch(i, code=1):
+    return {"status": "failed" if code else "completed", "output": "no such file"}
+
+
+@pytest.mark.parametrize(
+    "result, call",
+    [
+        (command, None),
+        (script, CODE),
+        (crash, CODE),
+        (shell, {"type": "shell_call", "action": {"commands": ["pytest"]}}),
+        (patch, {"type": "apply_patch_call", "operation": {"type": "delete_file", "path": "x"}}),
+    ],
+)
+def test_responses_loops(gateway, upstream, result, call):
+    g = gateway("--on-loop", "block")
+    three = codex_turns([result(i) for i in range(3)], call)
+    assert g.codex(three)[0].status == 200
+    sent = upstream.requests[0]["body"]["input"]
+    assert ["Loop detected" in json.dumps(item) for item in sent] == [False] * 6 + [True]
+    assert g.codex(codex_turns([result(i, code=0) for i in range(5)], call))[0].status == 200  # success isn't a loop
+    assert "Loop detected" not in json.dumps(upstream.requests[1])
+
+    four = codex_turns([result(i) for i in range(4)], call)
+    response, data = g.codex(four)
+    assert response.status == 429 and json.loads(data)["error"]["reason"] == "loop"
+    assert g.codex([*four, {"role": "user", "content": "try X"}])[0].status == 200  # the person stepped in
+
+
+@pytest.mark.parametrize("api", ["claude", "gpt"])
+def test_a_new_message_ends_a_block(gateway, api):
+    g = gateway("--on-loop", "block")
+    turns = (claude_turns if api == "claude" else gpt_turns)(4)
+    assert getattr(g, api)(turns)[0].status == 429
+    # the refused turn leaves no assistant message behind
+    assert getattr(g, api)([*turns, {"role": "user", "content": "try X"}])[0].status == 200
+
+
+def test_claude_code_puts_the_new_message_next_to_the_failure(gateway):
+    g = gateway("--on-loop", "block")
+    turns = claude_turns(4)
+    turns[-1]["content"].append({"type": "text", "text": "<system-reminder>\nBe brief.\n</system-reminder>"})
+    assert g.claude(turns)[0].status == 429  # Claude Code added that itself
+    turns[-1]["content"].append({"type": "text", "text": "try X"})
+    assert g.claude(turns)[0].status == 200
+
+
 # 4. shutdown and receipt
 
 
@@ -352,8 +552,7 @@ def test_shutdown_during_a_stream_charges_what_is_known(gateway, upstream):
     upstream.stall.set()
     g = gateway()
     conn, response = g.open("/v1/messages", {"model": OPUS, "messages": [], "stream": True})
-    while b"content_block_delta" not in response.readline():
-        pass
+    read_until(response, b"content_block_delta")
     started = time.monotonic()
     receipt = g.stop()
     assert time.monotonic() - started < 3

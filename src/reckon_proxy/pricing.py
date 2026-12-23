@@ -18,7 +18,11 @@ from typing import Any
 
 PRICES_AS_OF = "2026-12-23"
 MILLION = Decimal(1_000_000)
-WEB_SEARCH_USD = Decimal("0.01")  # Anthropic, per search
+WEB_SEARCH_USD = Decimal("0.01")  # per search, at both providers
+PREVIEW_SEARCH_USD = Decimal("0.025")  # OpenAI's preview tool, on models that don't reason
+FILE_SEARCH_USD = Decimal("0.0025")  # OpenAI, per call
+CONTAINER_USD = Decimal("0.03")  # OpenAI, 20 minutes of the smallest container
+IMAGE_INPUT, IMAGE_OUTPUT = Decimal(8), Decimal(30)  # gpt-image-2, per million image tokens
 ANTHROPIC_FAST = Decimal(2)  # fast mode is exactly twice standard on every model that has it
 ANTHROPIC_US = Decimal("1.1")  # inference_geo: us
 
@@ -308,3 +312,37 @@ def openai_charges(book: PriceBook, model: str, raw: dict[str, Any], tier: Any =
         exact, multiplier = False, Decimal(6)  # ultrafast, the dearest tier there is
     price = book.get(model)
     return [Charge(model, usage, cost(price, usage, multiplier) if price else Decimal(0), exact and price is not None)]
+
+
+def responses_charges(
+    book: PriceBook, model: str, raw: dict[str, Any], tier: Any, items: Iterable[Any], tools: Any
+) -> list[Charge]:
+    """The Responses API: the same token counts under other names, plus hosted tools with a price of their own.
+
+    How long a container ran and which image model was used aren't reported, so those two are estimates.
+    """
+    counts = {
+        "prompt_tokens": raw.get("input_tokens"),
+        "completion_tokens": raw.get("output_tokens"),
+        "prompt_tokens_details": raw.get("input_tokens_details"),
+    }
+    [charge] = openai_charges(book, model, counts, tier)
+    items = [item for item in items if isinstance(item, dict)]
+    kinds = [item.get("type") for item in items]
+    hosted = _dict(raw.get("tool_usage"))
+    if isinstance(hosted.get("web_search"), dict):
+        searches = _int(hosted["web_search"].get("num_requests"))
+    else:
+        searches = sum(i.get("type") == "web_search_call" and _dict(i.get("action")).get("type") == "search"
+                       for i in items)  # fmt: skip
+    offered = [str(t.get("type")) for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+    preview = any(t.startswith("web_search_preview") for t in offered) and key(model).startswith("gpt-4")
+    usd = charge.usd + searches * (PREVIEW_SEARCH_USD if preview else WEB_SEARCH_USD)
+    usd += kinds.count("file_search_call") * FILE_SEARCH_USD
+    image = _dict(hosted.get("image_gen"))
+    drawn = _int(image.get("input_tokens")) * IMAGE_INPUT + _int(image.get("output_tokens")) * IMAGE_OUTPUT
+    # A shell result in the reply, rather than in the next request, means it ran in OpenAI's container.
+    container = "code_interpreter_call" in kinds or "shell_call_output" in kinds
+    usd += drawn / MILLION + (CONTAINER_USD if container else 0)
+    exact = charge.exact and not (drawn or container or "image_generation_call" in kinds)
+    return [Charge(model, replace(charge.usage, web_searches=searches), usd, exact)]

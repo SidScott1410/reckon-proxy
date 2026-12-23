@@ -11,6 +11,10 @@ CLAUDE_USAGE = {
     "cache_creation": {"ephemeral_5m_input_tokens": 1000, "ephemeral_1h_input_tokens": 2000},
     "cache_read_input_tokens": 50_000,
 }
+RESPONSES_USAGE = {
+    "input_tokens": 10_000, "input_tokens_details": {"cached_tokens": 6000, "cache_write_tokens": 2000},
+    "output_tokens": 500, "output_tokens_details": {"reasoning_tokens": 300}, "total_tokens": 10_500,
+}  # fmt: skip
 GPT_USAGE = {"prompt_tokens": 10_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 8000}}
 
 
@@ -18,6 +22,8 @@ class Upstream:
     def __init__(self):
         self.requests: list[dict] = []
         self.usage: dict = {}  # merged into the usage of the next replies
+        self.item: dict | None = None  # an output item the Responses API streams but leaves out of the final reply
+        self.extra: dict = {}  # merged into the next Responses API replies
         self.status = 200
         self.stall = threading.Event()  # when set, streams stop after their first text and wait
         upstream = self
@@ -43,6 +49,8 @@ class Upstream:
                 if "count_tokens" in self.path:
                     return self.reply({"input_tokens": 7})
                 claude = self.path.startswith("/v1/messages")
+                if self.path.startswith("/v1/responses"):
+                    return self.responses_reply(body)
                 if body.get("stream"):
                     return self.claude_stream(body) if claude else self.gpt_stream(body)
                 if claude:
@@ -102,6 +110,26 @@ class Upstream:
                         self.wait()
                     self.raw(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.raw(b"data: [DONE]\n\n")
+                self.wfile.write(b"0\r\n\r\n")
+
+            def responses_reply(self, body):
+                usage = {**RESPONSES_USAGE, **upstream.usage}
+                done = {"object": "response", "model": body["model"], "status": "completed", "output": [],
+                        "service_tier": "default", "usage": usage, **upstream.extra}  # fmt: skip
+                if not body.get("stream"):
+                    return self.reply(done)
+                self.start_stream()
+                events = [
+                    {"type": "response.created", "response": {**done, "usage": None, "service_tier": "auto"}},
+                    {"type": "response.output_text.delta", "delta": "h" * 400},
+                    {"type": f"response.{done['status']}", "response": done},
+                ]
+                if upstream.item:
+                    events.insert(1, {"type": "response.output_item.done", "item": upstream.item})
+                for i, event in enumerate(events):
+                    if i == len(events) - 1:
+                        self.wait()
+                    self.raw(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
                 self.wfile.write(b"0\r\n\r\n")
 
             def wait(self):

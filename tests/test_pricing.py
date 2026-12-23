@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from reckon_proxy.cli import main
-from reckon_proxy.pricing import PriceBook, Usage, anthropic_charges, cost, openai_charges
+from reckon_proxy.pricing import PriceBook, Usage, anthropic_charges, cost, openai_charges, responses_charges
 
 BOOK = PriceBook()
 
@@ -125,3 +125,30 @@ def test_live_prices_without_the_package(capsys, monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "tokenprice", None)
     assert main(["gateway", "--live-prices"]) == 2
     assert "needs the tokenprice package" in capsys.readouterr().err
+
+
+def responses(raw, items=(), tools=None, model="gpt-6.2-sol", tier=None):
+    [charge] = responses_charges(PriceBook(), model, raw, tier, items, tools)
+    return charge
+
+
+def test_responses_hosted_tools():
+    search = {"type": "web_search_call", "action": {"type": "search"}}
+    opened = {"type": "web_search_call", "action": {"type": "open_page"}}
+    assert responses({}, [search, search, opened]).usd == D("0.02")
+    assert responses({"tool_usage": {"web_search": {"num_requests": 1}}}, [search, search]).usd == D("0.01")
+    preview = [{"type": "web_search_preview"}]
+    assert responses({}, [search], preview, model="gpt-4.1").usd == D("0.025")
+    assert responses({}, [search], preview).usd == D("0.01")
+    files = responses({}, [{"type": "file_search_call"}])
+    assert files.usd == D("0.0025") and files.exact
+    images = responses({"tool_usage": {"image_gen": {"input_tokens": 100, "output_tokens": 1000}}})
+    assert images.usd == D("0.0308") and not images.exact
+    container = responses({}, [{"type": "code_interpreter_call"}])
+    assert container.usd == D("0.03") and not container.exact
+
+
+def test_responses_long_prompt_and_tier():
+    raw = {"input_tokens": 300_000, "output_tokens": 1000}
+    assert responses(raw).usd == D("1.2") + D("0.015")
+    assert responses(raw, tier="flex").usd == (D("1.2") + D("0.015")) / 2

@@ -48,6 +48,20 @@ def test_parallel_calls_cannot_overshoot_the_budget():
     assert [bool(guard.on_client(request(i))[0]) for i in range(4)] == [True, True, True, False]
 
 
+def test_nesting_too_deep_to_check_does_not_end_the_session(monkeypatch):
+    def too_deep(_):
+        raise RecursionError
+
+    guard = Guard(Config())
+    with monkeypatch.context() as patch:
+        patch.setattr("reckon_proxy.mcp_wrapper.digest", too_deep)
+        forward, reply = guard.on_client(request(1))
+        assert forward is None and json.loads(reply)["error"]["code"] == -32602
+    assert guard.on_client(request(1))[0]
+    monkeypatch.setattr("reckon_proxy.mcp_wrapper.error_digest_of", too_deep)
+    assert guard.on_server(failure(1)) == failure(1)
+
+
 def test_a_server_request_reusing_our_id_is_not_taken_for_a_reply():
     guard = Guard(Config(max_repeats=1))
     guard.on_client(request(1))

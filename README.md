@@ -2,7 +2,7 @@
 
 <p>
 <a href="https://github.com/SidScott1410/reckon-proxy/actions/workflows/ci.yml"><img src="https://github.com/SidScott1410/reckon-proxy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<img src="https://img.shields.io/badge/python-3.11%20to%203.13-257de0" alt="Python 3.11 to 3.13">
+<img src="https://img.shields.io/badge/python-3.11%20to%203.14-257de0" alt="Python 3.11 to 3.14">
 <img src="https://img.shields.io/badge/dependencies-0-257de0" alt="No dependencies">
 <a href="https://github.com/SidScott1410/reckon-proxy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-257de0" alt="Apache 2.0"></a>
 </p>
@@ -168,13 +168,19 @@ Then, in another terminal, point a client at it:
 ANTHROPIC_BASE_URL=http://127.0.0.1:4810 claude
 ```
 
-OpenAI clients take `OPENAI_BASE_URL=http://127.0.0.1:4810/v1`. It proxies `/v1/messages` and `/v1/chat/completions`, streaming or not, and listens on this machine only. Your client's own credentials go through to the provider. The gateway doesn't store or log them.
+OpenAI clients take `OPENAI_BASE_URL=http://127.0.0.1:4810/v1`. Codex CLI needs an API key (`codex login --with-api-key`) and this:
 
-**Metering.** Costs come from the token counts in each reply: input, output, cache reads, and 5-minute and 1-hour cache writes, at list prices checked on 2026-12-23. Long-prompt rates, fast mode, web searches and hidden steps such as compaction are included. Set your own with `--price MODEL=IN,OUT[,CACHED]` in dollars per million tokens, or add `--live-prices` to fetch current ones through [tokenprice](https://github.com/SidScott1410/tokenprice), if you have it installed.
+```bash
+codex -c openai_base_url=http://127.0.0.1:4810/v1
+```
 
-**Budget.** Before forwarding, it estimates the cost of the input at the uncached price and holds that amount. If the total would pass the cap, the client gets a `429` that says the limit is yours and not the provider's, marked so that SDKs don't retry it. With a budget set, a model without a known price is refused.
+It proxies `/v1/messages`, `/v1/chat/completions` and `/v1/responses`, streaming or not, and listens on this machine only. It refuses requests that come from web pages. Your client's own credentials go through to the provider. The gateway doesn't store or log them.
 
-**Loops.** The same rule as `wrap`, but it covers built-in tools too, because every tool result passes through. The third identical failure gets the warning. `--on-loop block` stops the request after the next one, until you step in.
+**Metering.** Costs come from the token counts in each reply: input, output, cache reads, and 5-minute and 1-hour cache writes, at list prices checked on 2026-12-23. Long-prompt rates, fast mode, web and file searches, and hidden steps such as compaction are included. Set your own with `--price MODEL=IN,OUT[,CACHED]` in dollars per million tokens, or add `--live-prices` to fetch current ones through [tokenprice](https://github.com/SidScott1410/tokenprice), if you have it installed.
+
+**Budget.** Before forwarding, it estimates the cost of the input at the uncached price and holds that amount. If the total would pass the cap, the client gets a `429` that says the limit is yours and not the provider's. SDKs, Claude Code and Codex CLI don't retry it. With a budget set, a model without a known price is refused.
+
+**Loops.** The same rule as `wrap`, but it covers built-in tools too, because every tool result passes through. The third identical failure gets the warning. `--on-loop block` also stops the session if the same call fails once more, until you send a new message.
 
 **Receipt.** Ctrl-C prints the total and writes tokens and cost per model. `reckon-proxy verify` checks it.
 
@@ -183,9 +189,11 @@ What to know first:
 - **A reply can pass the cap.** Its length isn't known in advance, so requests already accepted run to the end. The next one is refused.
 - **Near the cap it's cautious.** The estimate assumes nothing is cached, so a long cached conversation can be refused a little before the budget is really gone.
 - **On a Claude subscription, the dollars are what the API would have charged**, not your bill.
-- **Codex CLI doesn't work with it yet.** It only speaks the Responses API (`/v1/responses`), which the gateway refuses rather than forward unmetered.
-- **Chat Completions has no error flag on tool results**, so there a failure is a result that starts like one (`Error:`, `Traceback`, `exit code 1`). Anthropic's flag is used as is.
-- **What's tested:** a mock provider, the official `anthropic` and `openai` Python SDKs, and headless Claude Code, all without paid calls. Cursor, Windsurf and LangGraph are untested.
+- **Codex on a ChatGPT plan is refused**, because it has no per-token bill. When Codex starts, it logs one failed WebSocket connection and carries on over HTTP, which is what the gateway can meter.
+- **OpenAI's APIs have no error flag on most tool results**, so there a failure is a result that starts like one (`Error:`, `Traceback`, `exit code 1`) or reports an exit code in Codex CLI's format. Newer models run Codex commands from a script. If that script prints only the output, the exit code is lost and so is the failure. Anthropic's flag is used as is.
+- **Some Responses API options are limited.** Background mode is refused, because its cost arrives after the reply. With `previous_response_id` the history stays at OpenAI, so loops can't be seen and the estimate before sending is too low, though the charge afterwards is right. Code interpreter and image generation are charged as estimates.
+- **It connects to the provider directly** and ignores `HTTPS_PROXY`.
+- **What's tested:** a mock provider, the official `anthropic` and `openai` Python SDKs, headless Claude Code, and headless Codex CLI 0.180, all without paid calls. Cursor, Windsurf and LangGraph are untested.
 
 ## Limits
 
@@ -205,7 +213,8 @@ These are about `wrap`.
 |---|---|---|
 | **v0.1.0** | `wrap`: the stdio proxy on this page | built |
 | **v0.2.0** | `gateway`: an HTTP proxy for the Anthropic and OpenAI APIs, with real token prices | built |
-| **next** | The Responses API, for Codex CLI. One budget across `gateway` and `wrap`. Placement from [berth-placement](https://pypi.org/project/berth-placement/) | planned |
+| **next** | The Responses API, for Codex CLI | built, not released |
+| | One budget across `gateway` and `wrap`. Placement from [berth-placement](https://pypi.org/project/berth-placement/) | planned |
 | **v0.3.0** | Policy that understands code: AST and Semgrep checks on proposed changes, tried in a throwaway git worktree first | planned |
 | **v0.4.0** | A router that predicts how hard a task is and picks the cheapest model likely to finish it | research |
 

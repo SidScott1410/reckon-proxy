@@ -120,7 +120,9 @@ def _parser() -> argparse.ArgumentParser:
     verify = sub.add_parser("verify", help=f"check a receipt's signature with ${receipt.KEY_ENV}")
     verify.add_argument("receipt", type=Path)
 
-    gate = sub.add_parser("gateway", help="proxy the Anthropic Messages and OpenAI Chat Completions APIs")
+    gate = sub.add_parser(
+        "gateway", help="proxy the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses APIs"
+    )
     gate.add_argument("--port", type=_port, default=4810, help="port on 127.0.0.1 (default: 4810; 0 picks a free one)")
     gate.add_argument("--budget-usd", type=_usd, metavar="USD", help="refuse new requests once this is spent")
     gate.add_argument(
