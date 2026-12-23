@@ -83,6 +83,7 @@ def test_budget_blocks_before_the_call_is_forwarded(client):
     assert "result" in c.call("echo", n=2)
     error = c.call("echo", n=3)["error"]
     assert error["code"] == -32050
+    assert "separate from any model or session budget" in error["message"]  # a live agent confused the two
     assert error["data"] == {
         "reason": "budget", "tool": "echo", "budget_usd": 0.5, "spent_usd": 0.5, "call_cost_usd": 0.25,
     }  # fmt: skip

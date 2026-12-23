@@ -73,7 +73,7 @@ args = ["reckon-proxy", "wrap", "--budget-usd", "2", "--",
         "npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
 ```
 
-The proxy speaks plain MCP over stdio and has no code specific to any client. So far it's tested against a mock server and the official Python SDK, not yet inside each of these apps. If one misbehaves, [open an issue](https://github.com/SidScott1410/reckon-proxy/issues).
+The proxy speaks plain MCP over stdio and has no code specific to any client. So far it's tested against a mock server, with the official Python SDK, and in headless Claude Code sessions. Cursor and Codex CLI are untested. If one misbehaves, [open an issue](https://github.com/SidScott1410/reckon-proxy/issues).
 
 ## What it does
 

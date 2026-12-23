@@ -193,8 +193,9 @@ class Guard:
             return refuse(
                 "budget",
                 BUDGET,
-                f"blocked, '{name}' costs ${cost} and ${self._spent} of the ${budget} budget is already spent. "
-                "Stop and report what is done and what is left.",
+                f"blocked, '{name}' costs ${cost} and ${self._spent} of this MCP server's ${budget} tool budget is "
+                "already spent. The user set this limit on tool calls. It is separate from any model or session "
+                "budget. Stop and report what is done and what is left.",
                 budget_usd=float(budget),
                 spent_usd=float(self._spent),
                 call_cost_usd=float(cost),
