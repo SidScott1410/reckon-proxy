@@ -1,20 +1,26 @@
-"""Command line: `wrap` proxies an MCP server, `gateway` proxies LLM APIs, `verify` checks a receipt."""
+"""Command line: `wrap` proxies an MCP server, `gateway` proxies LLM APIs, `status` and `ui` show a budget they share,
+and `verify` checks a receipt."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
+import shutil
+import sqlite3
 import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import __version__, gateway, receipt
+from . import __version__, gateway, receipt, ui
+from .ledger import LedgerError, StateDB
 from .mcp_wrapper import Config, Guard, log, run
-from .policy import Policy
+from .policy import CodePolicy, Policy
 from .pricing import PriceBook, tokenprice_records
+from .secrets import SecretGuard
 
 
 def _usd(text: str) -> Decimal:
@@ -71,6 +77,52 @@ def _count(text: str) -> int:
     return int(text)
 
 
+def _regex(text: str) -> str:
+    try:
+        re.compile(text)
+    except re.error as exc:
+        raise argparse.ArgumentTypeError(f"not a regular expression: {exc}") from None
+    return text
+
+
+def _existing(text: str) -> Path:
+    if not Path(text).exists():
+        raise argparse.ArgumentTypeError(f"there is no '{text}'")
+    return Path(text).resolve()
+
+
+def _key_source(text: str) -> tuple[str, str]:
+    """[PROVIDER=]VARIABLE. Returns the provider and the key, and never puts the key in a message."""
+    provider, _, variable = text.rpartition("=")
+    value = os.environ.get(variable, "").strip()
+    if not value:
+        raise argparse.ArgumentTypeError(f"${variable} is not set")
+    if not value.isascii() or not value.isprintable() or " " in value or len(value) < 8:
+        raise argparse.ArgumentTypeError(f"${variable} does not hold an API key")
+    if not provider:
+        # Sending one provider's key to the other would leak it, so this has to be certain.
+        if value.startswith("sk-ant-"):
+            provider = gateway.ANTHROPIC
+        elif value.startswith("sk-"):
+            provider = gateway.OPENAI
+        else:
+            raise argparse.ArgumentTypeError(
+                f"can't tell whose key ${variable} is: write anthropic={variable} or openai={variable}"
+            )
+    if provider not in (gateway.ANTHROPIC, gateway.OPENAI):
+        raise argparse.ArgumentTypeError(f"expected anthropic={variable} or openai={variable}, got '{text}'")
+    return provider, value
+
+
+def _shared_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--state-db", type=Path, metavar="PATH", help="share one budget and event log with everything that names it"
+    )
+    secret = parser.add_mutually_exclusive_group()
+    secret.add_argument("--block-secrets", action="store_true", help="refuse anything that contains a credential")
+    secret.add_argument("--redact-secrets", action="store_true", help="mask credentials and go on")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="reckon-proxy", description=__doc__)
     parser.add_argument("--version", action="version", version=f"reckon-proxy {__version__}")
@@ -113,6 +165,23 @@ def _parser() -> argparse.ArgumentParser:
     policy.add_argument(
         "--path-args", type=_names, action="extend", default=[], metavar="NAMES", help="more arguments that hold paths"
     )
+    policy.add_argument(
+        "--code-policy",
+        action=argparse.BooleanOptionalAction,
+        help="refuse unsafe code in file writes (on by default with --allow-paths or --deny-patterns)",
+    )
+    policy.add_argument(
+        "--deny-patterns",
+        type=_regex,
+        action="append",
+        default=[],
+        metavar="REGEX",
+        help="text that files may not be given (repeatable)",
+    )
+    policy.add_argument(
+        "--semgrep-config", type=_existing, metavar="PATH", help="also check file writes with semgrep and these rules"
+    )
+    _shared_options(wrap)
     wrap.add_argument(
         "--receipt-out", type=Path, metavar="PATH", help="write a JSON receipt on exit (a directory: one per session)"
     )
@@ -142,15 +211,56 @@ def _parser() -> argparse.ArgumentParser:
     gate.add_argument(
         "--on-loop", choices=["warn", "block"], default="warn", help="add a warning, or also stop the next repeat"
     )
+    gate.add_argument(
+        "--reserve-output",
+        action="store_true",
+        help="hold the cost of the longest reply a request allows, so that replies can't pass the budget either",
+    )
+    gate.add_argument(
+        "--upstream-key-env",
+        type=_key_source,
+        action="append",
+        default=[],
+        metavar="[PROVIDER=]VAR",
+        help="use the API key in this variable instead of the client's (repeatable, for anthropic and openai)",
+    )
+    _shared_options(gate)
     gate.add_argument("--anthropic-upstream", type=_upstream, default="https://api.anthropic.com", metavar="URL")
     gate.add_argument("--openai-upstream", type=_upstream, default="https://api.openai.com", metavar="URL")
     gate.add_argument(
         "--receipt-out", type=Path, metavar="PATH", help="write a JSON receipt on exit (a directory: one per session)"
     )
+
+    status = sub.add_parser("status", help="show the budget and totals in a state database")
+    status.add_argument("--state-db", type=Path, metavar="PATH", required=True)
+    status.add_argument("--json", action="store_true", help="print everything as JSON")
+    status.add_argument("--set-budget-usd", type=_usd, metavar="USD", help="change the budget for everyone who uses it")
+
+    page = sub.add_parser("ui", help="show a state database in a local web page, live")
+    page.add_argument("--state-db", type=Path, metavar="PATH", required=True)
+    page.add_argument("--port", type=_port, default=4811, help="port on 127.0.0.1 (default: 4811; 0 picks a free one)")
     return parser
 
 
-def _wrap(args: argparse.Namespace, command: list[str]) -> int:
+def _secret_guard(args: argparse.Namespace, *known: str) -> SecretGuard | None:
+    return SecretGuard(args.redact_secrets, known) if args.block_secrets or args.redact_secrets else None
+
+
+def _shared(state: StateDB) -> dict[str, Any]:
+    """The state of the shared budget, for the receipt of one session."""
+    try:
+        now = state.balance()
+    except sqlite3.Error as exc:
+        return {"error": str(exc)}
+    budget = None if now.budget is None else float(now.budget)
+    log(f"shared: ${now.committed:.4f}" + ("" if now.budget is None else f" of ${now.budget.normalize():f}"))
+    return {"spent_usd": float(now.spent), "reserved_usd": float(now.reserved), "budget_usd": budget}
+
+
+def _wrap(args: argparse.Namespace, command: list[str], state: StateDB | None) -> int:
+    code = None
+    if args.code_policy or args.code_policy is None and (args.allow_paths or args.deny_patterns or args.semgrep_config):
+        code = CodePolicy(args.deny_patterns, str(args.semgrep_config) if args.semgrep_config else None)
     guard = Guard(
         Config(
             budget_usd=args.budget_usd,
@@ -159,7 +269,9 @@ def _wrap(args: argparse.Namespace, command: list[str]) -> int:
             max_repeats=args.max_repeats,
             on_loop=args.on_loop,
             loop_cooldown_s=args.loop_cooldown,
-            policy=Policy(args.deny_tools, args.allow_paths, args.path_args),
+            policy=Policy(args.deny_tools, args.allow_paths, args.path_args, code),
+            secrets=_secret_guard(args),
+            state=state,
         )
     )
     try:
@@ -169,7 +281,10 @@ def _wrap(args: argparse.Namespace, command: list[str]) -> int:
         return 127
 
     # Only the program's name: its arguments often hold tokens and local paths.
-    signed = receipt.sign(guard.receipt(Path(command[0]).name, reason), os.environ.get(receipt.KEY_ENV))
+    body = guard.receipt(Path(command[0]).name, reason)
+    if state:
+        body["shared"] = _shared(state)
+    signed = receipt.sign(body, os.environ.get(receipt.KEY_ENV))
     calls, blocked = signed["calls"], sum(signed["calls"]["blocked"].values())
     cap = "" if args.budget_usd is None else f" of ${args.budget_usd}"
     log(
@@ -189,7 +304,7 @@ def _save(signed: dict[str, Any], out: Path | None) -> bool:
     return True
 
 
-def _gateway(args: argparse.Namespace) -> int:
+def _gateway(args: argparse.Namespace, state: StateDB | None) -> int:
     records = []
     if args.live_prices:
         try:
@@ -210,6 +325,10 @@ def _gateway(args: argparse.Namespace) -> int:
             on_loop=args.on_loop,
             anthropic_upstream=args.anthropic_upstream,
             openai_upstream=args.openai_upstream,
+            keys=dict(args.upstream_key_env),
+            secrets=_secret_guard(args, *(key for _, key in args.upstream_key_env)),
+            reserve_output=args.reserve_output,
+            state=state,
         )
     )
     try:
@@ -217,7 +336,10 @@ def _gateway(args: argparse.Namespace) -> int:
     except OSError as exc:
         log(f"could not listen on port {args.port}: {exc.strerror}")
         return 1
-    signed = receipt.sign(ledger.receipt(reason), os.environ.get(receipt.KEY_ENV))
+    body = ledger.receipt(reason)
+    if state:
+        body["shared"] = _shared(state)
+    signed = receipt.sign(body, os.environ.get(receipt.KEY_ENV))
     cap = "" if args.budget_usd is None else f" of ${args.budget_usd}"
     requests, blocked = signed["requests"], sum(signed["requests"]["blocked"].values())
     log(
@@ -225,6 +347,42 @@ def _gateway(args: argparse.Namespace) -> int:
         f" | {len(signed['loops'])} loops"
     )
     return 0 if _save(signed, args.receipt_out) else 1
+
+
+def _status(args: argparse.Namespace) -> int:
+    state = StateDB(args.state_db, "status", create=False)
+    if args.set_budget_usd is not None:
+        state.set_budget(args.set_budget_usd)
+    s = state.snapshot()
+    if args.json:
+        print(json.dumps(s, indent=2))
+        return 0
+    used, budget = s["spent_usd"] + s["reserved_usd"], s["budget_usd"]
+    print(f"${used:.4f}" + (" used, no budget set" if budget is None else f" of ${budget:g} used"))
+    print(f"  spent ${s['spent_usd']:.4f}, on hold ${s['reserved_usd']:.4f}")
+    running = [f"{x['kind']} (pid {x['pid']})" for x in s["sessions"]]
+    print(f"  running: {', '.join(running) or 'nothing'}")
+    for title, rows in (("Models", s["models"]), ("MCP tools", s["tools"])):
+        if rows:
+            print(f"\n{title:<40}{'calls':>7}{'failed':>8}{'blocked':>9}{'cost':>12}")
+            for r in rows:
+                name = "".join(c if c.isprintable() else "?" for c in r["name"])  # it may hold terminal codes
+                cost = f"${r['cost_usd']:.4f}"
+                print(f"  {name[:37]:<38}{r['calls']:>7}{r['failed']:>8}{r['blocked']:>9}{cost:>12}")
+    notable = {k: n for k, n in s["events"].items() if k.endswith(("_block", "_warning", "_redacted", "recovered"))}
+    if notable:
+        print("\n" + ", ".join(f"{k.replace('_', ' ')}: {n}" for k, n in notable.items()))
+    return 0
+
+
+def _ui(args: argparse.Namespace) -> int:
+    state = StateDB(args.state_db, "ui")
+    try:
+        ui.serve(args.port, state)
+    except OSError as exc:
+        log(f"could not listen on port {args.port}: {exc.strerror}")
+        return 1
+    return 0
 
 
 def _verify(path: Path) -> int:
@@ -253,13 +411,38 @@ def main(argv: list[str] | None = None) -> int:
         return _verify(args.receipt)
     if os.name != "posix":
         parser.error("reckon-proxy needs macOS or Linux")
+    try:
+        if args.subcommand == "status":
+            return _status(args)
+        if args.subcommand == "ui":
+            return _ui(args)
+    except (LedgerError, OSError, sqlite3.Error) as exc:
+        log(f"can't use the state database: {exc}")
+        return 2
     if args.receipt_out and not args.receipt_out.parent.is_dir():
         parser.error(f"--receipt-out: {args.receipt_out.parent} is not a directory")
-    if args.subcommand == "gateway":
-        return _gateway(args)
-    if not command:
-        parser.error("wrap needs a command after --, for example: reckon-proxy wrap -- my-mcp-server")
-    return _wrap(args, command)
+    if args.subcommand == "wrap":
+        if not command:
+            parser.error("wrap needs a command after --, for example: reckon-proxy wrap -- my-mcp-server")
+        if args.semgrep_config and args.code_policy is False:
+            parser.error("--semgrep-config is part of --code-policy")
+        if args.semgrep_config and not shutil.which("semgrep"):
+            parser.error("--semgrep-config needs semgrep on your PATH: https://semgrep.dev/docs/getting-started")
+    state = None
+    if args.state_db:
+        try:
+            state = StateDB(args.state_db, args.subcommand, args.budget_usd)
+        except (LedgerError, OSError, sqlite3.Error) as exc:
+            log(f"can't use the state database: {exc}")
+            return 2
+    try:
+        return _wrap(args, command, state) if args.subcommand == "wrap" else _gateway(args, state)
+    finally:
+        if state:
+            try:
+                state.close()
+            except sqlite3.Error as exc:
+                log(f"could not close the state database: {exc}")
 
 
 if __name__ == "__main__":

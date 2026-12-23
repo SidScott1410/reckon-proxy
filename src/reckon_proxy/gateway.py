@@ -14,6 +14,7 @@ import queue
 import re
 import signal
 import socketserver
+import sqlite3
 import ssl
 import sys
 import threading
@@ -28,6 +29,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import __version__
+from .ledger import SharedOverBudget, StateDB
 from .mcp_wrapper import digest, error_digest_of, log, loop_warning
 from .pricing import (
     PRICES_AS_OF,
@@ -41,6 +43,7 @@ from .pricing import (
     openai_charges,
     responses_charges,
 )
+from .secrets import SecretGuard
 
 ANTHROPIC, OPENAI, RESPONSES = "anthropic", "openai", "openai-responses"
 METERED = {
@@ -56,8 +59,11 @@ _HOP_BY_HOP = frozenset(
     "connection keep-alive proxy-authenticate proxy-authorization proxy-connection te trailer transfer-encoding "
     "upgrade host content-length accept-encoding expect".split()
 )
+_CREDENTIALS = frozenset(("authorization", "x-api-key", "api-key", "cookie"))
 _CHARS_PER_TOKEN = 4  # only for estimates; what is charged comes from the provider's own counts
 _IMAGE_TOKENS = 1600
+_SHARE_EVERY_S = 0.5  # how often a running stream's cost so far goes to the shared ledger
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 @dataclass
@@ -68,6 +74,10 @@ class Config:
     on_loop: str = "warn"  # or "block"
     anthropic_upstream: str = "https://api.anthropic.com"
     openai_upstream: str = "https://api.openai.com"
+    keys: dict[str, str] = field(default_factory=dict, repr=False)  # by provider, used in place of the client's
+    secrets: SecretGuard | None = None
+    reserve_output: bool = False  # hold the longest reply a request allows, not only its input
+    state: StateDB | None = None  # a budget shared with other processes, in place of budget_usd
 
 
 # Loops. The API is stateless, so every request carries the whole conversation and the loop can be read from it.
@@ -279,6 +289,13 @@ def estimate_prompt_tokens(body: dict[str, Any]) -> int:
     return chars // _CHARS_PER_TOKEN + images * _IMAGE_TOKENS
 
 
+def max_output_tokens(body: dict[str, Any]) -> int:
+    """The longest reply this request allows, or 0 if it doesn't say."""
+    limits = [body.get(k) for k in ("max_tokens", "max_completion_tokens", "max_output_tokens")]
+    copies = body.get("n") if isinstance(body.get("n"), int) else 1
+    return max((n for n in limits if isinstance(n, int) and n > 0), default=0) * max(copies or 1, 1)
+
+
 class OverBudget(Exception):
     pass
 
@@ -290,6 +307,21 @@ class _Model:
     usd: Decimal = Decimal(0)
 
 
+@dataclass
+class _Hold:
+    model: str
+    charges: list[Charge]
+    final: bool = False
+    at_least: Decimal = Decimal(0)  # kept back until the request is settled, even if it has cost less so far
+    shared: int | None = None  # its number in the state database
+    shared_at: float = 0.0
+    shared_usd: Decimal = Decimal(0)
+
+    @property
+    def usd(self) -> Decimal:
+        return max(self.at_least, sum((c.usd for c in self.charges), Decimal(0)))
+
+
 class Ledger:
     """What was spent, and what requests still in flight have cost so far or are expected to."""
 
@@ -298,48 +330,87 @@ class Ledger:
         self._clock = clock
         self._lock = threading.Lock()
         self._ids = itertools.count()
-        self._held: dict[int, tuple[str, list[Charge], bool]] = {}  # model, charges, are they final
+        self._held: dict[int, _Hold] = {}
         self._models: dict[str, _Model] = {}
         self._loops: dict[tuple[str, str, str], int] = {}
         self._spent = Decimal(0)
         self._started = clock()
         self._started_at = datetime.now(UTC)
         self.requests = {"forwarded": 0, "upstream_errors": 0, "estimated": 0, "unpriced": 0}
-        self.blocked = {"budget": 0, "loop": 0, "unpriced": 0, "unsupported": 0}
+        self.blocked = {"budget": 0, "loop": 0, "unpriced": 0, "unsupported": 0, "secret": 0}
+        self.redacted = 0
 
     def _committed(self) -> Decimal:
-        return self._spent + sum((c.usd for _, charges, _ in self._held.values() for c in charges), Decimal(0))
+        return self._spent + sum((hold.usd for hold in self._held.values()), Decimal(0))
 
-    def open(self, model: str, price: Price | None, prompt_tokens: int) -> int:
+    def _share(self, what: str, action: Callable[[StateDB], None]) -> None:
+        """Tell the shared ledger. If that fails, the hold already written there still counts."""
+        if self.config.state:
+            try:
+                action(self.config.state)
+            except sqlite3.Error as exc:
+                log(f"could not write {what} to the state database: {exc}")
+
+    def record(self, kind: str, name: str, **details: Any) -> None:
+        self._share("an event", lambda state: state.record(kind, name, **details))
+
+    def has_budget(self) -> bool:
+        if self.config.state:
+            return self.config.state.balance().budget is not None
+        return self.config.budget_usd is not None
+
+    def open(self, model: str, price: Price | None, prompt_tokens: int, max_output: int = 0) -> int:
         """Hold the estimated input cost and return a ticket, or raise OverBudget."""
         usage = Usage(input=prompt_tokens)
         usd = cost(price, usage) if price else Decimal(0)
+        at_least = cost(price, Usage(input=prompt_tokens, output=max_output)) if price and max_output else usd
+        hold = _Hold(model, [Charge(model, usage, usd, exact=False)], at_least=at_least if max_output else Decimal(0))
         with self._lock:
-            budget, committed = self.config.budget_usd, self._committed()
-            if budget is not None and (committed >= budget or committed + usd > budget):
+            try:
+                if self.config.state:
+                    hold.shared = self.config.state.reserve(model, at_least)
+                    hold.shared_usd = at_least
+                else:
+                    budget, committed = self.config.budget_usd, self._committed()
+                    if budget is not None and (committed >= budget or committed + at_least > budget):
+                        raise SharedOverBudget(committed, budget)
+            except SharedOverBudget as over:
                 self.blocked["budget"] += 1
+                self.record("budget_block", model)
+                budget, committed = over.budget, over.committed
                 state = "is used up" if committed >= budget else "can't cover this request"
+                whose = "shared through --state-db" if self.config.state else "set for this reckon-proxy gateway"
+                needs = "with the longest reply it allows" if max_output else "for its input"
                 raise OverBudget(
-                    f"the ${budget} budget set for this reckon-proxy gateway {state}: ${committed:.4f} is spent or "
-                    f"in flight, and this request needs at least about ${usd:.4f} for its input. The user set this "
+                    f"the ${budget.normalize():f} budget {whose} {state}: ${committed:.4f} is spent or "
+                    f"in flight, and this request needs at least about ${at_least:.4f} {needs}. The user set this "
                     "limit on their own machine. It is not a provider rate limit, so retrying won't help."
-                )
+                ) from None
             self.requests["forwarded"] += 1
             ticket = next(self._ids)
-            self._held[ticket] = (model, [Charge(model, usage, usd, exact=False)], False)
+            self._held[ticket] = hold
             return ticket
 
     def update(self, ticket: int, charges: list[Charge], final: bool) -> None:
         """Replace the hold with what the provider has reported so far."""
         with self._lock:
-            if ticket in self._held and charges:
-                self._held[ticket] = (self._held[ticket][0], charges, final)
+            hold = self._held.get(ticket)
+            if hold is None or not charges:
+                return
+            hold.charges, hold.final = charges, final
+            # Often enough that a crash loses little, and not on every word of the reply.
+            now = time.monotonic()
+            if hold.shared is not None and hold.usd != hold.shared_usd and now - hold.shared_at >= _SHARE_EVERY_S:
+                number, hold.shared_at, hold.shared_usd = hold.shared, now, hold.usd
+                self._share("a cost so far", lambda state: state.update(number, hold.usd))
 
     def cancel(self, ticket: int) -> None:
         """The provider refused the request, so it costs nothing."""
         with self._lock:
-            if self._held.pop(ticket, None):
+            if hold := self._held.pop(ticket, None):
                 self.requests["upstream_errors"] += 1
+                if (number := hold.shared) is not None:
+                    self._share("a refund", lambda state: state.release(number))
 
     def settle(self, ticket: int, charges: list[Charge] | None = None, estimated: bool = False) -> Decimal:
         """Turn a hold into spend. Without charges, whatever was held is what gets charged."""
@@ -347,19 +418,24 @@ class Ledger:
             return self._settle(ticket, charges, estimated)
 
     def _settle(self, ticket: int, charges: list[Charge] | None, estimated: bool) -> Decimal:
-        held = self._held.pop(ticket, None)
-        if held is None:
+        hold = self._held.pop(ticket, None)
+        if hold is None:
             return Decimal(0)
-        model, so_far, _ = held
-        charges = charges or so_far
+        model = hold.model
+        charges = charges or hold.charges
+        parts = []
         for charge in charges:
             name = model if key(charge.model) == key(model) else charge.model  # replies name the dated snapshot
+            tokens = {"input_tokens": charge.usage.prompt, "output_tokens": charge.usage.output}
+            parts.append((name, charge.usd, {**tokens, "estimated": estimated or not charge.exact}))
             entry = self._models.setdefault(name, _Model())
             entry.usage += charge.usage
             entry.usd += charge.usd
         self._models.setdefault(model, _Model()).requests += 1
         usd = sum((c.usd for c in charges), Decimal(0))
         self._spent += usd
+        if (number := hold.shared) is not None:
+            self._share("a cost", lambda state: state.settle(number, parts))
         if self.config.book.get(model) is None:
             self.requests["unpriced"] += 1
         elif estimated or not all(c.exact for c in charges):
@@ -369,8 +445,8 @@ class Ledger:
     def close(self) -> None:
         """Settle requests that are still running at shutdown for what is known so far."""
         with self._lock:
-            for ticket, (_, _, final) in list(self._held.items()):
-                self._settle(ticket, None, estimated=not final)
+            for ticket, hold in list(self._held.items()):
+                self._settle(ticket, None, estimated=not hold.final)
 
     def saw_loops(self, loops: list[Failure]) -> None:
         with self._lock:
@@ -380,7 +456,8 @@ class Ledger:
 
     def held(self, ticket: int) -> list[Charge]:
         with self._lock:
-            return list(self._held.get(ticket, ("", [], False))[1])
+            hold = self._held.get(ticket)
+            return list(hold.charges) if hold else []
 
     def refused(self, reason: str) -> None:
         with self._lock:
@@ -388,6 +465,8 @@ class Ledger:
 
     @property
     def spent(self) -> Decimal:
+        if self.config.state:
+            return self.config.state.balance().committed
         with self._lock:
             return self._committed()
 
@@ -418,7 +497,7 @@ class Ledger:
                 "prices_as_of": PRICES_AS_OF,
                 "budget_usd": None if cfg.budget_usd is None else float(cfg.budget_usd),
                 "spent_usd": float(self._spent),
-                "requests": {**self.requests, "blocked": dict(self.blocked)},
+                "requests": {**self.requests, "blocked": dict(self.blocked), "secrets_redacted": self.redacted},
                 "models": models,
                 "loops": [
                     {"tool": tool, "args_sha256": args[:16], "identical_failures": count}
@@ -531,6 +610,28 @@ def _data(event: bytes) -> Any:
 
 # HTTP.
 
+
+def host_name(value: str | None) -> str | None:
+    """The name in a Host header or an origin, without its port."""
+    try:
+        return urlsplit(value if value and "://" in value else f"//{value or ''}").hostname
+    except ValueError:
+        return None
+
+
+def is_local(headers: Any) -> bool:
+    """Whether a request was meant for this machine and didn't come from a website.
+
+    A page can point its own domain at 127.0.0.1 and then read the replies, but the Host header still says the domain.
+    Apps that aren't websites, such as editors, may send an Origin with a scheme of their own.
+    """
+    origin = headers.get("Origin")
+    foreign = origin is not None and host_name(origin) not in LOOPBACK
+    return host_name(headers.get("Host")) in LOOPBACK and not (
+        foreign and (origin == "null" or urlsplit(origin).scheme in ("http", "https", ""))
+    )
+
+
 _KINDS = {404: "not_found_error", 429: "rate_limit_error"}
 
 
@@ -608,6 +709,11 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
             try:
                 conn.putrequest(self.command, url.path.rstrip("/") + self.path, skip_accept_encoding=True)
                 dropped = _HOP_BY_HOP | {h.strip().lower() for h in self.headers.get("Connection", "").split(",")}
+                # Only where it is needed, so that a client without a key can't use ours to look around the account.
+                known = self.command == "POST" or urlsplit(self.path).path.startswith("/v1/models")
+                if known and (key := config.keys.get(OPENAI if api == RESPONSES else api)):
+                    dropped |= _CREDENTIALS
+                    conn.putheader(*(("x-api-key", key) if api == ANTHROPIC else ("Authorization", f"Bearer {key}")))
                 for name, value in self.headers.items():
                     if name.lower() not in dropped:
                         conn.putheader(name, value)
@@ -635,18 +741,25 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 return self._refuse(api, 502, "upstream_unreachable", f"could not reach the provider: {exc}")
             self._send(response.status, self._headers(response), data)
 
-        def _from_a_web_page(self) -> bool:
-            """Browsers name the page a request came from. No website has any business spending this budget."""
-            origin = urlsplit(self.headers.get("Origin") or "")
-            return origin.scheme in ("http", "https") and origin.hostname not in ("127.0.0.1", "localhost", "::1")
+        def _is_foreign(self, api: str) -> bool:
+            """No website has any business spending this budget, or reading what comes back."""
+            if is_local(self.headers):
+                return False
+            self.close_connection = True  # there may be a body, which nothing here reads
+            self._refuse(api, 403, "not_local", "only programs on this machine may use this, through 127.0.0.1")
+            return True
 
         def _unsupported(self) -> None:
+            if self._is_foreign(OPENAI):
+                return
             self.close_connection = True  # there may be a body, which nothing here reads
             self._refuse(OPENAI, 405, "unsupported_method", f"{self.command} is not supported, only GET and POST")
 
         do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _unsupported
 
         def do_GET(self) -> None:
+            if self._is_foreign(OPENAI):
+                return
             if self.headers.get("Upgrade", "").lower() == "websocket":
                 # 426 is what makes Codex CLI go on over plain HTTP
                 return self._refuse(OPENAI, 426, "no_websockets", "WebSockets can't be metered here, use HTTP")
@@ -658,13 +771,13 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
             api = METERED.get(path) or FREE_POSTS.get(path)
+            if self._is_foreign(api or OPENAI):
+                return
             try:
                 raw = self._read_body()
             except ValueError:
                 self.close_connection = True
                 return self._refuse(api or OPENAI, 400, "bad_request", "could not read the request body")
-            if self._from_a_web_page():
-                return self._refuse(api or OPENAI, 403, "web_page", "requests from web pages are not accepted")
             if api is None:
                 ledger.refused("unsupported")
                 return self._refuse(
@@ -673,7 +786,7 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                     "unsupported_endpoint",
                     f"{path} can't be metered yet, so it isn't forwarded. Supported: {', '.join(METERED)}",
                 )
-            if path in FREE_POSTS:
+            if path in FREE_POSTS and config.secrets is None:
                 return self._pass_through(api, raw)
             if api == RESPONSES and self.headers.get("ChatGPT-Account-ID"):
                 ledger.refused("unsupported")
@@ -691,15 +804,39 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
             if not isinstance(body, dict) or not isinstance(body.get("model"), str):
                 return self._refuse(api, 400, "bad_request", "the body must be a JSON object with a model")
             try:
+                if config.secrets:
+                    cleaned, found = config.secrets.clean(body)
+                    if found:
+                        if not config.secrets.redact:
+                            return self._refuse_secret(api, cleaned["model"], found)
+                        body, raw = cleaned, json.dumps(cleaned, separators=(",", ":")).encode()
+                        ledger.redacted += 1
+                        ledger.record("secret_redacted", body["model"], kinds=found)
+                        log(f"masked before sending: {', '.join(found)}")
+                if path in FREE_POSTS:
+                    return self._pass_through(api, raw)
                 self._metered(api, body, raw)
+            except sqlite3.Error as exc:  # nothing has been sent, because the hold comes first
+                self._refuse(api, 503, "state_db_unavailable", f"the shared budget can't be read or updated: {exc}")
             except RecursionError:  # raised while reading the request, before anything is held or sent
                 self._refuse(api, 400, "bad_request", "the body is nested too deeply")
+
+        def _refuse_secret(self, api: str, model: str, found: list[str]) -> None:
+            ledger.refused("secret")
+            ledger.record("secret_block", model, kinds=found)
+            self._refuse(
+                api, 400, "secret",
+                f"not sent, because the conversation contains a credential ({', '.join(found)}). It will be in every "
+                "later request too: start a new conversation or go back to before it, "
+                "or restart the gateway with --redact-secrets to have it masked.",
+            )  # fmt: skip
 
         def _metered(self, api: str, body: dict[str, Any], raw: bytes) -> None:
             model = body["model"]
             price = config.book.get(model)
-            if price is None and config.budget_usd is not None:
+            if price is None and ledger.has_budget():
                 ledger.refused("unpriced")
+                ledger.record("unpriced_block", model)
                 return self._refuse(
                     api, 400, "unknown_price",
                     f"there is no price for '{model}', so the budget can't cover it. "
@@ -718,6 +855,7 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
             again = [loop for loop in loops if loop.latest and loop.count > config.max_repeats]
             if again and config.on_loop == "block":
                 ledger.refused("loop")
+                ledger.record("loop_block", model, tool=again[-1].tool, identical_failures=again[-1].count)
                 # Claude Code reports a 403 as a failed login, and resends without earlier thinking after a 400.
                 return self._refuse(
                     api, 429, "loop",
@@ -729,6 +867,7 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 for loop in loops:
                     if loop.latest:
                         log(f"loop: {loop.tool} failed {loop.count} times with the same error")
+                        ledger.record("loop_warning", model, tool=loop.tool, identical_failures=loop.count)
 
             # A stream from OpenAI only reports usage when asked to.
             options = body.get("stream_options")
@@ -740,7 +879,8 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 raw = json.dumps(body, separators=(",", ":")).encode()
 
             try:
-                ticket = ledger.open(model, price, estimate_prompt_tokens(body))
+                longest = max_output_tokens(body) if config.reserve_output else 0
+                ticket = ledger.open(model, price, estimate_prompt_tokens(body), longest)
             except OverBudget as exc:
                 return self._refuse(api, 429, "budget_exhausted", str(exc))
             meter = Meter(api, config.book, model, body.get("tools"))
@@ -775,11 +915,12 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 meter.message(json.loads(data))
             except (ValueError, RecursionError):
                 pass
-            self._settle(ticket, meter)
+            self._settle(ticket, meter, ledger.held(ticket))
             self._send(response.status, self._headers(response), data)
 
         def _stream(self, response: http.client.HTTPResponse, meter: Meter, ticket: int, hide_usage: bool) -> None:
             complete = False
+            held = ledger.held(ticket)
             try:
                 self.send_response_only(response.status)
                 for name, value in self._headers(response):
@@ -789,7 +930,7 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 for event in _sse(response):
                     data = _data(event)
                     meter.event(data)
-                    ledger.update(ticket, meter.charges(), meter.final)
+                    ledger.update(ticket, meter.charges() or meter.with_guess(held), meter.final)
                     if hide_usage and isinstance(data, dict) and data.get("usage") and not data.get("choices"):
                         continue  # the client didn't ask for this chunk, and may not expect one without choices
                     self.wfile.write(b"%x\r\n%b\r\n" % (len(event), event))
@@ -799,16 +940,18 @@ def make_handler(ledger: Ledger) -> type[BaseHTTPRequestHandler]:
                 pass  # either side hung up; closing the connection tells the other
             finally:
                 self.close_connection = self.close_connection or not complete
-                self._settle(ticket, meter)
+                self._settle(ticket, meter, held)
 
-        def _settle(self, ticket: int, meter: Meter) -> None:
-            charges = meter.charges()
-            if not charges:
-                charges = meter.with_guess(ledger.held(ticket))
+        def _settle(self, ticket: int, meter: Meter, held: list[Charge]) -> None:
+            charges = meter.charges() or meter.with_guess(held)
             usd = ledger.settle(ticket, charges, estimated=not meter.final)
             cap = "" if config.budget_usd is None else f" of ${config.budget_usd}"
+            try:
+                total = f"${ledger.spent:.4f}{cap}"
+            except sqlite3.Error as exc:
+                total = f"unknown ({exc})"
             names = ", ".join(dict.fromkeys(c.model for c in charges))
-            log(f"{names}: ${usd:.4f}{'' if meter.final else ' (estimated)'} | total ${ledger.spent:.4f}{cap}")
+            log(f"{names}: ${usd:.4f}{'' if meter.final else ' (estimated)'} | total {total}")
 
     return Handler
 
@@ -823,19 +966,29 @@ class Server(socketserver.ThreadingTCPServer):
             super().handle_error(request, client_address)
 
 
-def serve(port: int, ledger: Ledger) -> str:
+def run_server(port: int, handler: type[BaseHTTPRequestHandler], announce: Callable[[str], list[str]]) -> str:
     """Serve on loopback until a signal arrives. Returns the signal's name."""
     events: queue.SimpleQueue[int] = queue.SimpleQueue()
-    with Server(("127.0.0.1", port), make_handler(ledger)) as server:
+    with Server(("127.0.0.1", port), handler) as server:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda signum, _frame: events.put(signum))
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
-        url = f"http://127.0.0.1:{server.server_address[1]}"
-        log(f"listening on {url}")
-        log(f"  Anthropic: ANTHROPIC_BASE_URL={url}")
-        log(f"  OpenAI:    OPENAI_BASE_URL={url}/v1")
-        log(f"  Codex CLI: codex -c openai_base_url={url}/v1")
+        for line in announce(f"http://127.0.0.1:{server.server_address[1]}"):
+            log(line)
         reason = signal.Signals(events.get()).name
         server.shutdown()
+    return reason
+
+
+def serve(port: int, ledger: Ledger) -> str:
+    def announce(url: str) -> list[str]:
+        return [
+            f"listening on {url}",
+            f"  Anthropic: ANTHROPIC_BASE_URL={url}",
+            f"  OpenAI:    OPENAI_BASE_URL={url}/v1",
+            f"  Codex CLI: codex -c openai_base_url={url}/v1",
+        ]
+
+    reason = run_server(port, make_handler(ledger), announce)
     ledger.close()
     return reason

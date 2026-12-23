@@ -184,7 +184,8 @@ def test_receipt_totals_and_signature(client, tmp_path, monkeypatch):
     raw = out.read_text()
     data = json.loads(raw)
     assert data["spent_usd"] == 0.4 and data["repeat_failure_usd"] == 0.3
-    assert data["calls"] == {"forwarded": 4, "failed": 4, "blocked": {"budget": 0, "policy": 1, "loop": 0}}
+    blocked = {"budget": 0, "policy": 1, "loop": 0, "code": 0, "secret": 0}
+    assert data["calls"] == {"forwarded": 4, "failed": 4, "blocked": blocked}
     assert data["tools"]["fail"]["price_source"] == "configured"
     assert data["tools"]["fail"]["latency_ms_max"] > 0
     assert [(x["tool"], x["identical_failures"]) for x in data["loops"]] == [("fail", 4)]

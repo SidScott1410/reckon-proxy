@@ -12,6 +12,7 @@ import os
 import queue
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -23,8 +24,10 @@ from decimal import Decimal
 from typing import Any
 
 from . import __version__
+from .ledger import SharedOverBudget, StateDB
 from .policy import Policy
 from .receipt import KEY_ENV, canonical
+from .secrets import SecretGuard
 
 # JSON-RPC leaves -32000 to -32099 to implementations
 SERVER_GONE, BUDGET, POLICY, LOOP = -32000, -32050, -32051, -32052
@@ -85,6 +88,8 @@ class Config:
     on_loop: str = "warn"  # or "block"
     loop_cooldown_s: float = 60.0
     policy: Policy = field(default_factory=Policy)
+    secrets: SecretGuard | None = None
+    state: StateDB | None = None  # a budget shared with other processes, in place of budget_usd
 
 
 @dataclass
@@ -126,7 +131,8 @@ class Guard:
         self._tools: dict[str, _Tool] = {}
         self._active: dict[tuple[str, str], _Streak] = {}
         self._loops: list[_Streak] = []  # streaks that reached max_repeats, for the receipt
-        self._blocked = {"budget": 0, "policy": 0, "loop": 0}
+        self._blocked = {"budget": 0, "policy": 0, "loop": 0, "code": 0, "secret": 0}
+        self._redacted = 0
         self._spent = Decimal(0)
         self._repeat_cost = Decimal(0)
         self._started = clock()
@@ -144,6 +150,13 @@ class Guard:
             # A batch could carry a tool call past the gate, and MCP dropped batching in 2025-06-18.
             return None, _error(None, -32600, "reckon-proxy: JSON-RPC batches are not supported")
         method = msg.get("method")
+        if self.config.secrets:
+            try:
+                line, refusal, drop = self._guard_secrets(line, msg, self.config.secrets)
+            except RecursionError:
+                return None, self._reply(msg.get("id"), -32600, "nested too deeply to check for secrets")
+            if drop:
+                return None, refusal
         if method not in ("tools/call", "resources/read"):
             return line, None
 
@@ -160,21 +173,64 @@ class Guard:
     def _decide(
         self, line: bytes, method: str, request_id: Any, params: dict[str, Any]
     ) -> tuple[bytes | None, bytes | None]:
+        # Outside the lock, because semgrep can take a while and replies shouldn't have to wait for it.
+        unsafe = self.config.policy.check_code(params.get("arguments")) if method == "tools/call" else None
         with self._lock:
             if method == "resources/read":
                 if why := self.config.policy.check_paths({"uri": params.get("uri")}):
                     self._blocked["policy"] += 1
                     log(f"blocked resources/read: {why}")
+                    self._record("policy_block", method)
                     return None, self._reply(request_id, POLICY, f"blocked, {why}", reason="policy")
                 return line, None
-            return self._on_call(line, request_id, params)
+            return self._on_call(line, request_id, params, unsafe)
+
+    def _record(self, kind: str, name: str, **details: Any) -> None:
+        """Tell the shared ledger. Only a charge has to succeed, so trouble here is reported and no more."""
+        if self.config.state:
+            try:
+                self.config.state.record(kind, name, **details)
+            except sqlite3.Error as exc:
+                log(f"could not write to the state database: {exc}")
+
+    def _guard_secrets(self, line: bytes, msg: dict[str, Any], guard: SecretGuard) -> tuple[bytes, bytes | None, bool]:
+        """(the line to go on with, an answer for the client, whether to stop here)"""
+        cleaned, found = guard.clean(msg)
+        if not found:
+            return line, None, False
+        params = cleaned.get("params")  # the cleaned one, because names are logged
+        name = params.get("name") if msg.get("method") == "tools/call" and isinstance(params, dict) else None
+        name = name if isinstance(name, str) else str(cleaned.get("method") or "reply")
+        kinds = ", ".join(found)
+        # A reply to the server's own request has nobody to refuse it to, so it is always masked.
+        if guard.redact or "method" not in msg:
+            self._redacted += 1
+            log(f"masked in {name}: {kinds}")
+            self._record("secret_redacted", name, kinds=found)
+            msg.clear()
+            msg.update(cleaned)
+            return _encode(msg), None, False
+        with self._lock:
+            self._blocked["secret"] += 1
+            if msg.get("method") == "tools/call":
+                self._tools.setdefault(name, _Tool()).blocked += 1
+        log(f"blocked {name}: it contains a credential ({kinds})")
+        self._record("secret_block", name, kinds=found)
+        request_id = msg.get("id")
+        why = f"blocked, the arguments contain a credential ({kinds}). Refer to it by name, such as an environment "
+        why += "variable, instead of sending its value."
+        if not isinstance(request_id, (str, int, float)):
+            return line, None, True
+        return line, self._reply(request_id, POLICY, why, reason="secret", tool=name), True
 
     @staticmethod
     def _reply(request_id: Any, code: int, message: str, **data: Any) -> bytes | None:
         """An error for this request, or None for a notification, which must not be answered."""
         return None if request_id is None else _error(request_id, code, f"reckon-proxy: {message}", **data)
 
-    def _on_call(self, line: bytes, request_id: Any, params: dict[str, Any]) -> tuple[bytes | None, bytes | None]:
+    def _on_call(
+        self, line: bytes, request_id: Any, params: dict[str, Any], unsafe: str | None
+    ) -> tuple[bytes | None, bytes | None]:
         name, args = params.get("name"), params.get("arguments")
         if not isinstance(name, str):
             return None, self._reply(request_id, -32602, "tools/call needs a tool name")
@@ -182,14 +238,18 @@ class Guard:
         key = (name, digest(args or {}))
         cost = self.config.costs.get(name, self.config.default_cost)
 
-        def refuse(reason: str, code: int, message: str, **data: Any) -> tuple[None, bytes | None]:
+        def refuse(reason: str, code: int, message: str, record: bool = True, **data: Any) -> tuple[None, bytes | None]:
             self._blocked[reason] += 1
             self._tools.setdefault(name, _Tool()).blocked += 1
             log(f"blocked {name}: {message}")
+            if record:
+                self._record(f"{reason}_block", name)
             return None, self._reply(request_id, code, message, reason=reason, tool=name, **data)
 
         if why := self.config.policy.check(name, args):
             return refuse("policy", POLICY, f"blocked, {why}")
+        if unsafe:
+            return refuse("code", POLICY, f"blocked, {unsafe}")
 
         streak = self._active.get(key)
         if self.config.on_loop == "block" and streak and self._looping(streak):
@@ -206,18 +266,31 @@ class Guard:
                 )
             streak.last = now  # let one attempt through, in case the cause was fixed elsewhere
 
-        budget = self.config.budget_usd
-        if budget is not None and cost > 0 and self._spent + cost > budget:
+        # Decided and written down in one step, so nothing else can spend the same dollar in between.
+        try:
+            if self.config.state:
+                self.config.state.charge(name, cost)
+            elif self.config.budget_usd is not None and cost > 0 and self._spent + cost > self.config.budget_usd:
+                raise SharedOverBudget(self._spent, self.config.budget_usd)
+        except SharedOverBudget as over:
+            if self.config.state:
+                whose = f"of the ${over.budget.normalize():f} budget it shares with the user's other agents and models"
+                scope = "The user set this limit."
+            else:
+                whose = f"of this MCP server's ${over.budget} tool budget"
+                scope = "The user set this limit on tool calls. It is separate from any model or session budget."
             return refuse(
                 "budget",
                 BUDGET,
-                f"blocked, '{name}' costs ${cost} and ${self._spent} of this MCP server's ${budget} tool budget is "
-                "already spent. The user set this limit on tool calls. It is separate from any model or session "
-                "budget. Stop and report what is done and what is left.",
-                budget_usd=float(budget),
-                spent_usd=float(self._spent),
+                f"blocked, '{name}' costs ${cost} and ${over.committed} {whose} is already spent. {scope} "
+                "Stop and report what is done and what is left.",
+                budget_usd=float(over.budget),
+                spent_usd=float(over.committed),
                 call_cost_usd=float(cost),
             )
+        except sqlite3.Error as exc:
+            why = f"blocked, because the shared budget can't be read or updated ({exc})"
+            return refuse("budget", BUDGET, why, record=False)  # that would only wait for the same lock again
 
         # Charged on the way out, not on the way back, so parallel calls can't overshoot the cap together.
         self._spent += cost
@@ -259,12 +332,14 @@ class Guard:
                 self._active.pop(call.key, None)
                 return line
             tool.failed += 1
+            self._record("tool_failed", call.tool)
             streak = self._on_failure(call, error_digest_of(result if tool_failed else error), now)
             if not self._looping(streak):
                 return line
 
         warning = loop_warning(call.tool, streak.failures)
         log(f"loop: {call.tool} failed {streak.failures} times with the same error")
+        self._record("loop_warning", call.tool, identical_failures=streak.failures)
         if tool_failed:
             content = result.get("content")
             result["content"] = [*(content if isinstance(content, list) else []), {"type": "text", "text": warning}]
@@ -324,6 +399,7 @@ class Guard:
                 "spent_usd": float(self._spent),
                 "repeat_failure_usd": float(self._repeat_cost),
                 "calls": {"forwarded": calls, "failed": failed, "blocked": dict(self._blocked)},
+                "secrets_redacted": self._redacted,
                 "tools": tools,
                 "loops": [
                     {
