@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.27"]  # writes neutral owner fields into the sdist, and reads SPDX licenses
+build-backend = "hatchling.build"
+
+[project]
+name = "reckon-proxy"
+version = "0.1.0"
+description = "A stdio proxy for any MCP server: hard dollar budgets, loop breaking, tool and path policy, and a spend receipt."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Sidney Scott" }]
+keywords = ["mcp", "proxy", "agents", "budget", "cost", "guardrails", "cursor", "codex", "claude-code"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []  # it sits in front of every tool call, so standard library only
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5", "build>=1.2", "twine>=6"]
+
+[project.scripts]
+reckon-proxy = "reckon_proxy.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/SidScott1410/reckon-proxy"
+Issues = "https://github.com/SidScott1410/reckon-proxy/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reckon_proxy"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "README.md", "LICENSE", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

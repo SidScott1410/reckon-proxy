@@ -1,0 +1,186 @@
+# reckon-proxy
+
+<p>
+<a href="https://github.com/SidScott1410/reckon-proxy/actions/workflows/ci.yml"><img src="https://github.com/SidScott1410/reckon-proxy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<img src="https://img.shields.io/badge/python-3.11%20to%203.13-257de0" alt="Python 3.11 to 3.13">
+<img src="https://img.shields.io/badge/dependencies-0-257de0" alt="No dependencies">
+<a href="https://github.com/SidScott1410/reckon-proxy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-257de0" alt="Apache 2.0"></a>
+</p>
+
+**Put a hard budget, a loop breaker and a policy gate in front of any MCP server, from any agent, by adding one command to its config.**
+
+```bash
+uvx reckon-proxy wrap --budget-usd 2.00 --max-repeats 3 -- npx -y @modelcontextprotocol/server-filesystem .
+```
+
+Everything after `--` is the server you already run. The agent sees the same tools and gets the same replies, until a call would break a rule.
+
+[Quickstart](#quickstart) · [What it does](#what-it-does) · [Why a proxy](#why-a-proxy-and-not-the-transcript) · [Limits](#limits) · [Roadmap](#roadmap)
+
+## How it fits
+
+```text
+  Cursor · Codex CLI · Claude Code · any MCP client
+                       │  ▲
+       JSON-RPC, stdin │  │ stdout
+                       ▼  │
+  ┌─────────────────── reckon-proxy ───────────────────┐
+  │                                                    │
+  │  tools/call ─▶ policy ─▶ loop ─▶ budget ─▶ forward │
+  │                  │        │        │               │
+  │                  └────────┴────────┴─▶ refuse      │
+  │                                                    │
+  │  reply ◀─ add a warning if it's looping ◀─ meter   │
+  │                                                    │
+  └────────────────────────────────────────────────────┘
+                       │  ▲                 │
+                       ▼  │                 └─▶ receipt.json, on exit
+         your MCP server, in its own process group
+```
+
+A refused call never reaches the server. Everything else is forwarded byte for byte, apart from the warning added to a looping failure.
+
+## Quickstart
+
+> **Not on PyPI yet.** Until v0.1.0 is published, replace `uvx reckon-proxy` with `uvx --from git+https://github.com/SidScott1410/reckon-proxy reckon-proxy`.
+
+**Claude Code**
+
+```bash
+claude mcp add fs -- uvx reckon-proxy wrap --budget-usd 2 -- npx -y @modelcontextprotocol/server-filesystem .
+```
+
+**Cursor**, in `.cursor/mcp.json`. Other clients that use an `mcpServers` block take the same entry.
+
+```json
+{
+  "mcpServers": {
+    "fs": {
+      "command": "uvx",
+      "args": ["reckon-proxy", "wrap", "--budget-usd", "2", "--",
+               "npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    }
+  }
+}
+```
+
+**Codex CLI**, in `~/.codex/config.toml`
+
+```toml
+[mcp_servers.fs]
+command = "uvx"
+args = ["reckon-proxy", "wrap", "--budget-usd", "2", "--",
+        "npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+```
+
+The proxy speaks plain MCP over stdio and has no code specific to any client. So far it's tested against a mock server and the official Python SDK, not yet inside each of these apps. If one misbehaves, [open an issue](https://github.com/SidScott1410/reckon-proxy/issues).
+
+## What it does
+
+### Budget
+
+```bash
+reckon-proxy wrap --budget-usd 5 --cost web_search=0.01 --cost render_video=0.40 --cost read_file=0 -- my-server
+```
+
+A call that would take the total past the cap is refused before it's forwarded, with an error that tells the agent to stop and report. Calls are charged as they go out, so parallel calls can't overshoot together. Failed calls count too.
+
+**MCP has no field for price, so you set it.** A tool without `--cost` is charged `--default-cost`, which is $0.01. That's a placeholder so a budget always binds, not an estimate of your bill. Free tools (`--cost NAME=0`) keep working after the cap.
+
+### Loops
+
+When the same tool fails with the same arguments and the same error `--max-repeats` times in a row, the agent gets this, attached to the failure it was about to read:
+
+```text
+[reckon-proxy] Loop detected: this exact call to 'run_tests' has now failed 3 times in a row with the same
+error. Sending it again unchanged is unlikely to help. Re-read the error, then change the arguments, fix the
+cause, or try another approach.
+```
+
+Timestamps, durations, memory addresses and UUIDs are ignored when comparing errors, so `failed in 0.31s` and `failed in 0.29s` match. Other calls in between don't reset the count. A success or a different error does.
+
+`--on-loop block` also refuses the next repeat, then lets one through after `--loop-cooldown` seconds (60). It isn't the default because the proxy can't see a fix the agent made with another tool.
+
+### Policy
+
+```bash
+reckon-proxy wrap --deny-tools 'delete_*,push' --allow-paths 'src/**,tests/**' -- my-server
+```
+
+`--allow-paths` checks every argument with a path-like name (`path`, `file_path`, `cwd`, `destination` and [similar](https://github.com/SidScott1410/reckon-proxy/blob/main/src/reckon_proxy/policy.py)), at any depth, and every `file://` URI. `..`, `~` and symlinks are resolved first. If your server uses another name, add it with `--path-args`.
+
+### Receipt
+
+`--receipt-out receipt.json` writes one on exit, including after Ctrl-C. Give it a directory to get one file per session.
+
+```json
+{
+  "schema": "reckon-proxy/receipt/v1",
+  "server": "my-server",
+  "exit_reason": "client_closed",
+  "budget_usd": 1.0,
+  "spent_usd": 0.4,
+  "repeat_failure_usd": 0.3,
+  "calls": { "forwarded": 4, "failed": 4, "blocked": { "budget": 0, "policy": 1, "loop": 0 } },
+  "loops": [{ "tool": "run_tests", "args_sha256": "9f2c41d07ab3e865", "identical_failures": 4, "blocked": 0 }],
+  "signature": { "alg": "HMAC-SHA256", "value": "…" }
+}
+```
+
+<sub>Shortened: the real one also has times, versions, and calls, cost and latency per tool.</sub>
+
+It holds totals and tool names, never arguments or results. Set `RECKON_PROXY_SIGNING_KEY` to sign it, and check it with `reckon-proxy verify receipt.json`. The key is a shared secret: a valid signature means the receipt hasn't changed since someone with the key signed it. The wrapped server never sees the key.
+
+### Refusals
+
+| Code | Reason |
+|---|---|
+| `-32050` | over budget |
+| `-32051` | denied by policy |
+| `-32052` | blocked as a loop |
+| `-32000` | the server exited before answering |
+
+The first three carry `error.data.reason`, so a client can tell them apart without reading the message.
+
+## Why a proxy and not the transcript
+
+[reckon-mcp](https://github.com/SidScott1410/reckon-mcp) gives Claude Code a sense of its own spend by reading the session transcripts it writes. That works, but it ties the tool to one client and one undocumented file format. reckon-proxy sits on the protocol instead.
+
+| | Reading transcripts | Proxying the transport |
+|---|---|---|
+| Works with | Claude Code | any client that speaks MCP over stdio |
+| Depends on | a private format that changes | a published protocol |
+| Can act | after the call is recorded | before the call is made |
+| Sees model tokens | **yes** | no, until the v0.2.0 gateway |
+| Sees built-in tools (shell, edit) | **yes** | no, only MCP tools |
+
+The last two rows are real advantages for transcripts. If you use Claude Code, run both.
+
+## Limits
+
+- **It sees one MCP server.** An agent's built-in shell and editor don't go through MCP, so nothing here meters or stops them.
+- **It's a guardrail, not a sandbox.** Policy checks what a call says. It doesn't parse shell commands inside a string, or watch what the server does.
+- **The budget lasts one session.** Each proxy has its own, and it starts again when the client restarts the server.
+- **Whether the agent listens is up to the agent.** A refusal is enforced. A loop warning is advice, and we haven't yet measured how often it changes what a model does.
+- **Clean shutdown can't survive `kill -9`** of the proxy itself. Ctrl-C, SIGTERM and SIGHUP stop the server and the processes it started.
+- **macOS and Linux only**, for stdio servers. JSON-RPC batches, which MCP removed in 2025, are refused.
+
+## Roadmap
+
+| Version | What | Status |
+|---|---|---|
+| **v0.1.0** | `wrap`: the stdio proxy on this page | built |
+| **v0.2.0** | `gateway`: an HTTP proxy for the Anthropic and OpenAI APIs. Real token prices from [tokenprice](https://github.com/SidScott1410/tokenprice), placement from [berth-placement](https://pypi.org/project/berth-placement/), one budget across models and tools | next |
+| **v0.3.0** | Policy that understands code: AST and Semgrep checks on proposed changes, tried in a throwaway git worktree first | planned |
+| **v0.4.0** | A router that predicts how hard a task is and picks the cheapest model likely to finish it | research |
+
+## Development
+
+```bash
+python -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest && .venv/bin/ruff check .
+```
+
+The tests run a real proxy process against a mock server. They need no network and no API key.
+
+Apache-2.0. Built by [Sidney Scott](https://www.sidney.fyi) at Reckon Research.
