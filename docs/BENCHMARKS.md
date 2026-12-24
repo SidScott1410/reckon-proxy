@@ -20,7 +20,7 @@ python benchmarks/visuals.py
 
 Each of the first three takes about a minute or less and writes a file in [`benchmarks/results`](../benchmarks/results/). The last one redraws the images from those files, so the pictures can't drift from the data.
 
-The published run: Apple M4, macOS, Python 3.13.18, SQLite 3.54.1, on 2026-12-23. It measured the code on `main`, which is v0.3.0 plus [three changes the benchmarks led to](#what-the-benchmarks-changed).
+The published run: Apple M4, macOS, Python 3.13.18, SQLite 3.54.1, on 2026-12-23. It measured the code released as v0.3.1, which is v0.3.0 plus [three changes the benchmarks led to](#what-the-benchmarks-changed). The result files say 0.3.0 because the run came just before the version number changed.
 
 ## The race for one dollar
 
@@ -100,7 +100,7 @@ The full suite is 279 tests. CI runs it on Linux with Python 3.11 to 3.14 and on
 
 ## What the benchmarks changed
 
-Writing them turned up problems in v0.3.0, all in code that was new in that release. They're fixed on `main` and not in the v0.3.0 package.
+Writing them turned up problems in v0.3.0, all in code that was new in that release. They're fixed in v0.3.1. If you use `--state-db` on v0.3.0, upgrade.
 
 - **Absurd token counts crashed the shared ledger.** A provider reply claiming, say, 10³⁰ tokens overflowed SQLite's integers. The client could get no answer, and money stayed on hold. Counts above a billion are now ignored, and one charge can't exceed $1 million.
 - **Broken Unicode in a model or tool name did the same.** It's now replaced before it's stored.

@@ -56,7 +56,7 @@ Everything after `--` is the server you already run. The agent sees the same too
 | [Gateway latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.3 ms** on 2 KB, **6 ms** on 3.5 MB. With `--block-secrets`, 0.4 ms and 32 ms | Added to a local mock that answers at once, median of 30 |
 | [`wrap` latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.02 ms** a call, 0.09 ms with the shared ledger, secret and code checks on | 500 small calls |
 | [Refusals](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#refusals) | **125 of 125 refused, 0 reached the server** | 25 for each of five rules |
-| [Malformed input](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#malformed-input) | **80,000 cases, 0 crashes, 0 budget holds left** | Fixed seed. Its first run found two bugs in v0.3.0, fixed since |
+| [Malformed input](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#malformed-input) | **80,000 cases, 0 crashes, 0 budget holds left** | Fixed seed. Its first run found two bugs in v0.3.0, fixed in v0.3.1 |
 | [Deliberate regressions](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#deliberate-regressions) | **14 of 14 caught** by the 279 tests | Our own choice of what to break |
 
 One Apple M4, local mocks, no paid calls. The scripts and raw results are [in the repo](https://github.com/SidScott1410/reckon-proxy/tree/main/benchmarks). None of this shows that agents finish more work or spend less in real use, which we haven't measured.
@@ -166,6 +166,7 @@ reckon-proxy ui --state-db ~/.reckon.db
 | **v0.2.0** | `gateway`: an HTTP proxy for the Anthropic and OpenAI APIs, with real token prices | built |
 | **v0.2.1** | The Responses API, for Codex CLI | built |
 | **v0.3.0** | One budget for `wrap` and `gateway`, key vaulting, secret blocking, code policy, and a local page | built |
+| **v0.3.1** | Two fixes to the shared budget, and faster secret scanning | built |
 | **next** | Try proposed changes in a throwaway git worktree. Placement from [berth-placement](https://pypi.org/project/berth-placement/) | planned |
 | **v0.4.0** | A router that predicts how hard a task is and picks the cheapest model likely to finish it | research |
 

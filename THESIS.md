@@ -61,7 +61,7 @@ Measured on one Apple M4 against local mocks. [Methods and raw results](docs/BEN
 
 In the benchmark, 125 calls that plainly broke one of five rules were all refused, and none reached the server. That shows a refusal holds. It doesn't show that every bad call is recognized.
 
-One result went against us. The 80,000-case fuzz test, run on v0.3.0's new ledger for the first time after release, crashed it: a malformed provider reply could overflow a balance and leave money on hold. The bugs are fixed and the test now passes. The lesson is general. **An enforcement point is a new thing that can fail**, and it has to be attacked harder than the agents it governs.
+One result went against us. The 80,000-case fuzz test, run on v0.3.0's new ledger for the first time after release, crashed it: a malformed provider reply could overflow a balance and leave money on hold. The bugs are fixed in v0.3.1 and the test now passes. The lesson is general. **An enforcement point is a new thing that can fail**, and it has to be attacked harder than the agents it governs.
 
 ## Open questions
 
