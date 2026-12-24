@@ -2,7 +2,7 @@
 
 *Research PM memo · Sidney Scott, Reckon Research · December 2026 · written for v0.3, updated for v0.5*
 
-*The full argument for both tiers is in [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md), and the full evidence in [Methodology and Results](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md).*
+*The full argument for both tiers is in [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md), and the full evidence in [The Meter and the Brake](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md).*
 
 **In short.** There are two ways to keep an autonomous agent within bounds. You can tell it where it stands and trust it to correct itself, or you can stand between it and the world and refuse. They fix different failures. Advice helps an agent that is confused. Only refusal holds when the agent is wrong, hijacked, or one of twelve spending from the same wallet. The place to refuse is the transport, before the call goes out, because that is the one place every client has in common.
 

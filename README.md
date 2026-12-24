@@ -53,7 +53,7 @@ An agent needs a signal it can use and a limit it can't argue with. [reckon-mcp]
 
 [Conditions for tier 1](https://github.com/SidScott1410/reckon-mcp/blob/main/README.md#the-evidence) and [for tier 2](#the-evidence), which is measured on local mocks.
 
-**Two papers set out the case and the evidence.** [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md) names what it costs to supervise an agent and commits to five dated predictions. [Reckon: Methodology and Results](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md) specifies both tiers, reports 442 live runs and every replay, and shows how to reproduce the numbers for $0.00.
+**Two papers set out the case and the evidence.** [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md) names what it costs to supervise an agent and commits to five dated predictions. [The Meter and the Brake](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md) specifies both tiers, reports 442 live runs and every replay, and shows how to reproduce the numbers for $0.00.
 
 ## See it work
 
@@ -239,7 +239,7 @@ It compares cost, not quality, and most of its numbers come from data sheets. [H
 | | |
 |---|---|
 | [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md) | position paper: the cost of supervising agents, and five predictions dated June 30, 2027 |
-| [Methodology and Results](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md) | the formal specification of both tiers, the protocols and every result |
+| [The Meter and the Brake](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md) | the formal specification of both tiers, the protocols and every result |
 | [THESIS.md](https://github.com/SidScott1410/reckon-proxy/blob/main/THESIS.md) | why spend, security and loops have to be governed on the wire, and the open questions |
 | [How it works](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md) | every check, refusal code, client setup, metering, receipts and limits |
 | [Benchmarks](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md) | how each number was measured, what it leaves out, and how to rerun it |
