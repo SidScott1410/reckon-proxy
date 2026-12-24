@@ -1,6 +1,6 @@
 {
- "injected": 30,
- "caught": 30,
+ "injected": 40,
+ "caught": 40,
  "regressions": [
   {
    "regression": "The balance is read without the write lock",
@@ -97,7 +97,7 @@
    "regression": "A repository that already fails blocks every change",
    "caught": true,
    "caught_by": [
-    "test_a_repository_that_already_fails_blames_nobody"
+    "test_a_check_that_could_not_be_made_is_reported"
    ]
   },
   {
@@ -168,6 +168,76 @@
    "caught": true,
    "caught_by": [
     "test_hooks_and_keys_stay_out"
+   ]
+  },
+  {
+   "regression": "Another spelling of a path gets around the check",
+   "caught": true,
+   "caught_by": [
+    "test_the_same_file_under_another_spelling"
+   ]
+  },
+  {
+   "regression": "A call can name two files",
+   "caught": true,
+   "caught_by": [
+    "test_what_cannot_be_tried_out_is_refused[{'path': 'other.py', 'file_path': 'calc.py', 'content': 'x'}]"
+   ]
+  },
+  {
+   "regression": "Calling it a view skips the check",
+   "caught": true,
+   "caught_by": [
+    "test_what_cannot_be_tried_out_is_refused[{'command': 'view', 'path': 'calc.py', 'body': 'x'}]"
+   ]
+  },
+  {
+   "regression": "writeFile isn't write_file",
+   "caught": true,
+   "caught_by": [
+    "test_common_names_are_covered[writeFile]"
+   ]
+  },
+  {
+   "regression": "The command's output can leak a key",
+   "caught": true,
+   "caught_by": [
+    "test_a_credential_in_the_output_stays_here"
+   ]
+  },
+  {
+   "regression": "Changes are tried out after the budget is gone",
+   "caught": true,
+   "caught_by": [
+    "test_nothing_runs_for_a_call_the_budget_refuses[False]"
+   ]
+  },
+  {
+   "regression": "An untested change looks tested",
+   "caught": true,
+   "caught_by": [
+    "test_a_check_that_could_not_be_made_is_reported"
+   ]
+  },
+  {
+   "regression": "Tests in a subfolder import the real files",
+   "caught": true,
+   "caught_by": [
+    "test_a_subfolder_is_where_the_command_runs"
+   ]
+  },
+  {
+   "regression": "Windows line endings never match",
+   "caught": true,
+   "caught_by": [
+    "test_appending_windows_lines_and_several_replacements"
+   ]
+  },
+  {
+   "regression": "An append replaces the file",
+   "caught": true,
+   "caught_by": [
+    "test_appending_windows_lines_and_several_replacements"
    ]
   },
   {

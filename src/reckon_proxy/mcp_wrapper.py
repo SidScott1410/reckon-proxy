@@ -25,7 +25,7 @@ from typing import Any
 
 from . import __version__
 from .ledger import SharedOverBudget, StateDB
-from .policy import Policy
+from .policy import Policy, _snake
 from .receipt import KEY_ENV, canonical
 from .secrets import SecretGuard
 from .worktree import Cancelled, WorktreeCheck
@@ -121,6 +121,7 @@ class _Pending:
     key: tuple[str, str]
     cost: Decimal
     started: float
+    note: str = ""  # for the agent, added to the server's answer
 
 
 class Guard:
@@ -132,6 +133,8 @@ class Guard:
         self._lock = threading.Lock()  # the two directions run on separate threads
         self._answered = threading.Condition(self._lock)
         self._hurry = False
+        self._untested = 0
+        self._listed: list[str] = []
         self._pending: dict[Any, _Pending] = {}
         self._tools: dict[str, _Tool] = {}
         self._active: dict[tuple[str, str], _Streak] = {}
@@ -180,12 +183,17 @@ class Guard:
     ) -> tuple[bytes | None, bytes | None]:
         # Outside the lock, because semgrep can take a while and replies shouldn't have to wait for it.
         unsafe = self.config.policy.check_code(params.get("arguments")) if method == "tools/call" else None
-        broken = None
+        broken, untested = None, ""
         if method == "tools/call" and unsafe is None:
             try:
-                broken = self._try_out(params.get("name"), params.get("arguments"))
+                broken, untested = self._try_out(params.get("name"), params.get("arguments"))
             except Cancelled:
                 return None, None
+            if self.config.secrets:  # the command's output can quote one, and this goes to the model
+                (broken, untested), found = self.config.secrets.clean([broken, untested])
+                if found:
+                    with self._lock:
+                        self._redacted += 1
         with self._lock:
             if method == "resources/read":
                 if why := self.config.policy.check_paths({"uri": params.get("uri")}):
@@ -194,21 +202,50 @@ class Guard:
                     self._record("policy_block", method)
                     return None, self._reply(request_id, POLICY, f"blocked, {why}", reason="policy")
                 return line, None
-            return self._on_call(line, request_id, params, unsafe, broken)
+            return self._on_call(line, request_id, params, unsafe, broken, untested)
 
-    def _try_out(self, name: Any, args: Any) -> str | None:
-        """Why a change to a file fails the worktree check. Skips the work for a call that is refused anyway."""
+    def _try_out(self, name: Any, args: Any) -> tuple[str | None, str]:
+        """(why a change to a file is refused, why it couldn't be tested). Skips calls that are refused anyway."""
         worktree = self.config.worktree
         if worktree is None or not isinstance(name, str) or not worktree.applies(name):
-            return None
+            return None, ""
         with self._lock:
             streak = self._active.get((name, digest(args or {})))
             stopped = self.config.on_loop == "block" and streak and self._looping(streak)
             if stopped and streak.last + self.config.loop_cooldown_s > self._clock():
-                return "the change was not tried out. Send it again."  # only seen if the wait ends right now
-        if self.config.policy.check(name, args):
-            return None
-        return worktree.check(name, args)
+                return "the change was not tried out. Send it again.", ""  # only seen if the wait ends right now
+        cost = self.config.costs.get(name, self.config.default_cost)
+        if self.config.policy.check(name, args) or not self._affords(cost):
+            return None, ""
+        return worktree.check(name, args), worktree.untested
+
+    def _affords(self, cost: Decimal) -> bool:
+        """Spares the trial when the budget will refuse the call. If this can't tell, the charge will."""
+        if self.config.state:
+            try:
+                return self.config.state.affords(cost)
+            except sqlite3.Error:
+                return True
+        budget = self.config.budget_usd
+        return budget is None or cost <= 0 or self._spent + cost <= budget
+
+    def _list_coverage(self, tools: Any) -> None:
+        """Say once which of the server's tools the worktree check covers, because the rest go through unseen."""
+        if not self.config.worktree or not isinstance(tools, list):
+            return
+        named = [t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)]
+        covered = [t["name"] for t in named if self.config.worktree.applies(t["name"])]
+        others = []
+        for tool in named:
+            hints = tool.get("annotations")
+            reads = isinstance(hints, dict) and hints.get("readOnlyHint") is True
+            if tool["name"] not in covered and not reads and _CHANGES.search(_snake(tool["name"])):
+                others.append(tool["name"])
+        if (names := covered + others) and names != self._listed:
+            self._listed = names
+            log(f"worktree check: {', '.join(covered) or 'covers NONE of these tools'}")
+            if others:
+                log(f"not tried out, though they may change files: {', '.join(others)}. Add with --worktree-tools")
 
     def is_change(self, line: bytes) -> tuple[bool, Any]:
         """Whether this message needs the worktree check, which can take minutes, and its id."""
@@ -277,7 +314,13 @@ class Guard:
         return None if request_id is None else _error(request_id, code, f"reckon-proxy: {message}", **data)
 
     def _on_call(
-        self, line: bytes, request_id: Any, params: dict[str, Any], unsafe: str | None, broken: str | None = None
+        self,
+        line: bytes,
+        request_id: Any,
+        params: dict[str, Any],
+        unsafe: str | None,
+        broken: str | None = None,
+        untested: str = "",
     ) -> tuple[bytes | None, bytes | None]:
         name, args = params.get("name"), params.get("arguments")
         if not isinstance(name, str):
@@ -354,7 +397,11 @@ class Guard:
         tool.calls += 1
         tool.cost += cost
         if request_id is not None:
-            self._pending[request_id] = _Pending(name, key, cost, now)
+            note = f"[reckon-proxy] This change was not tested, because {untested}." if untested else ""
+            self._pending[request_id] = _Pending(name, key, cost, now, note)
+        if untested:
+            self._untested += 1
+            self._record("untested_warning", name)
         return line, None
 
     # server -> client
@@ -373,6 +420,8 @@ class Guard:
         # The server numbers its own requests, so an id only means ours when there is no method.
         if not isinstance(msg, dict) or "method" in msg or not isinstance(msg.get("id"), (str, int, float)):
             return line
+        if isinstance(msg.get("result"), dict):
+            self._list_coverage(msg["result"].get("tools"))
         with self._lock:
             call = self._pending.pop(msg["id"], None)
             self._answered.notify_all()
@@ -387,6 +436,9 @@ class Guard:
             tool_failed = isinstance(result, dict) and result.get("isError") is True
             if error is None and not tool_failed:
                 self._active.pop(call.key, None)
+                if call.note and isinstance(result, dict) and isinstance(result.get("content"), list):
+                    result["content"].append({"type": "text", "text": call.note})
+                    return _encode(msg)
                 return line
             tool.failed += 1
             self._record("tool_failed", call.tool)
@@ -458,6 +510,7 @@ class Guard:
                 "repeat_failure_usd": float(self._repeat_cost),
                 "calls": {"forwarded": calls, "failed": failed, "blocked": dict(self._blocked)},
                 "secrets_redacted": self._redacted,
+                "changes_untested": self._untested,
                 "tools": tools,
                 "loops": [
                     {
@@ -506,6 +559,9 @@ def _stop_group(pgid: int) -> None:
                 return
 
 
+_CHANGES = re.compile(r"write|edit|create|delete|remove|move|rename|patch|replace|insert|append|update|run|exec|shell")
+
+
 class _Changes:
     """Changes to files, tried out one at a time so that everything else can go on meanwhile.
 
@@ -544,7 +600,7 @@ class _Changes:
             if cancelled is not None and cancelled in self._waiting:
                 self._waiting.remove(cancelled)
                 return True
-            if self._current == (cancelled,):
+            if cancelled is not None and self._current == (cancelled,):
                 self._check.stop.set()
                 return True
         return False  # the server has it by now

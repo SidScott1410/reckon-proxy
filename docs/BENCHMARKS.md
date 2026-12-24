@@ -32,7 +32,7 @@ Twelve processes open the same `--state-db` file with a $1.00 cap. Each keeps ch
 | Calls accepted, in every race | 142 |
 | Highest total | $0.994 |
 | Races over the cap | 0 |
-| Fewest processes that got a call in | 11 of 12 |
+| Fewest processes that got a call in | 10 of 12 |
 
 The pause is there to make the race real. Without it, one or two processes spend the whole dollar in a few milliseconds before the others get a turn.
 
@@ -58,7 +58,7 @@ The large one is a long coding conversation full of source code. `--block-secret
 
 | `wrap`, 500 small calls | Added |
 |---|---|
-| Default | 0.02 ms |
+| Default | 0.03 ms |
 | With `--state-db`, `--block-secrets` and `--code-policy` | 0.08 ms |
 
 ## The worktree check
@@ -68,7 +68,7 @@ What `--worktree-check` adds to the time `--verify-cmd` takes, measured with a c
 | Files in the repository | Added |
 |---|---|
 | 50 | 0.08 s |
-| 2,000 | 0.33 s |
+| 2,000 | 0.27 s |
 
 The files were small, about 1 KB each. A change that fails takes twice as long and runs your command twice, because it's compared with a run without the change.
 
@@ -103,11 +103,11 @@ The HTTP part is smaller because each case opens a connection to the provider, a
 
 ## Deliberate regressions
 
-[`regressions.py`](../benchmarks/regressions.py) copies the code, breaks one thing, and runs the tests that should notice. It does that 30 times: 4 in the ledger, 2 in the gateway's key and host checks, 3 in secret blocking, 3 in the code policy, 2 in the local page, 12 in the worktree check and 4 in the GPU estimate. All 30 were caught.
+[`regressions.py`](../benchmarks/regressions.py) copies the code, breaks one thing, and runs the tests that should notice. It does that 40 times: 4 in the ledger, 2 in the gateway's key and host checks, 3 in secret blocking, 3 in the code policy, 2 in the local page, 22 in the worktree check and 4 in the GPU estimate. All 40 were caught.
 
-We chose the 30, so this isn't mutation coverage. The first 14 were caught 12 times when we first ran them, before v0.3.0, and the two that got away led to two new tests. Of the 16 added for v0.4.0, 14 were caught at first. One needed a sharper test, and one was noticed by the tests but not by the script, which didn't count an error during cleanup.
+We chose the 40, so this isn't mutation coverage. The first 14 were caught 12 times when we first ran them, before v0.3.0, and the two that got away led to two new tests. Of the first 16 added for v0.4.0, 14 were caught at once. One needed a sharper test, and one was noticed by the tests but not by the script, which didn't count an error during cleanup. The last 10 undo fixes from an audit of v0.4.0 before its release, and 9 were caught at once. The tenth showed that some tests couldn't tell a change that passed from one that was never tested, and now they can. One of the 10, about the spelling of a path, only shows where file names ignore case, as on macOS.
 
-The full suite is 394 tests. CI runs it on Linux with Python 3.11 to 3.14 and on macOS with 3.13.
+The full suite is 411 tests. CI runs it on Linux with Python 3.11 to 3.14 and on macOS with 3.13.
 
 ## What the benchmarks changed
 

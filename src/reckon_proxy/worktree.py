@@ -28,10 +28,15 @@ from urllib.parse import unquote, urlsplit
 from .policy import _is_diff, _snake
 from .receipt import KEY_ENV
 
-TOOLS = ("*write_file", "*edit_file", "*create_file", "*apply_patch", "*str_replace*", "*multi_edit")
+TOOLS = (  # writeFile and write-file count as write_file
+    "write", "edit", "*write_file", "*write_text_file", "*edit_file", "*create_file", "*create_text_file",
+    "*append_file", "*append_to_file", "*apply_patch", "*apply_diff", "*str_replace*", "*search_replace",
+    "*search_and_replace", "*replace_in_file", "*multi_edit", "*edit_block",
+)  # fmt: skip
 OUTPUT_CHARS = 4000
+MOST_OUTPUT = 50_000_000  # bytes, so that a runaway program can't fill the disk
 _PREFIX = "reckon-proxy-worktree-"
-_PATHS = ("path", "file_path", "filepath", "file", "filename", "target_file", "uri")
+_PATHS = ("path", "file_path", "filepath", "file", "filename", "target_file", "relative_path", "uri")
 _TEXTS = ("content", "contents", "file_text")
 _PATCHES = ("patch", "diff", "patch_text", "input")
 _PAIRS = (("old_string", "new_string"), ("old_str", "new_str"), ("old_text", "new_text"), ("search", "replace"))
@@ -48,7 +53,7 @@ class Cancelled(Exception):
 
 @dataclass(frozen=True)
 class _Change:
-    kind: str  # write, replace, insert or patch
+    kind: str  # write, append, replace, insert or patch
     path: str
     text: str
     old: str = ""
@@ -56,12 +61,12 @@ class _Change:
     every: bool = False
 
 
-def _changes(args: Any, path: str = "") -> Iterator[_Change]:
+def _changes(args: Any, path: str = "", append: bool = False) -> Iterator[_Change]:
     """What the arguments of the common file tools would do. Raises rather than skip a part it can't read."""
     if isinstance(args, list):
         for item in args:
             if isinstance(item, (dict, list)):
-                found = list(_changes(item, path))
+                found = list(_changes(item, path, append))
                 if not found:
                     raise WorktreeError("one of its edits has a form this check doesn't know")
                 yield from found
@@ -69,9 +74,18 @@ def _changes(args: Any, path: str = "") -> Iterator[_Change]:
     if not isinstance(args, dict):
         return
     named = {_snake(k): v for k, v in args.items()}
-    path = next((named[k] for k in _PATHS if isinstance(named.get(k), str)), path)
-    if named.get("append") or str(named.get("mode") or "overwrite") not in ("overwrite", "rewrite", "create", "w"):
-        raise WorktreeError("it doesn't replace the whole file, and this check can't tell what it does instead")
+    paths = {named[k] for k in _PATHS if isinstance(named.get(k), str)}
+    if len(named) < len(args) or len(paths) > 1:
+        raise WorktreeError("it says two different things, and this check can't tell which one the server follows")
+    path = next(iter(paths), path)
+    mode = str(named.get("mode") or "overwrite")
+    append = append or bool(named.get("append")) or mode in ("append", "a")
+    if not append and mode not in ("overwrite", "rewrite", "create", "w"):
+        raise WorktreeError(f"this check doesn't know the mode '{mode[:20]}'")
+    if str(named.get("encoding") or "utf-8").lower().replace("-", "") not in ("utf8", "ascii"):
+        raise WorktreeError("its content is encoded")
+    count = named.get("expected_replacements")
+    every = True in (named.get("replace_all"), named.get("allow_multiple")) or isinstance(count, int) and count > 1
     for key in _PATCHES:
         if isinstance(named.get(key), str) and (key != "input" or _is_diff(named[key])):
             yield _Change("patch", path, named[key])
@@ -86,15 +100,15 @@ def _changes(args: Any, path: str = "") -> Iterator[_Change]:
                 text = named.get(new) or ""
                 if not isinstance(text, str):
                     raise WorktreeError("it writes something that isn't text")
-                yield _Change("replace", path, text, named[old], every=named.get("replace_all") is True)
+                yield _Change("replace", path, text, named[old], every=every)
     for key in _TEXTS:
         if key in named:
             if not isinstance(named[key], str):
                 raise WorktreeError("it writes something that isn't text")
-            yield _Change("write", path, named[key])
+            yield _Change("append" if append else "write", path, named[key])
     for value in named.values():
         if isinstance(value, (dict, list)):
-            yield from _changes(value, path)
+            yield from _changes(value, path, append)
 
 
 def _find(lines: list[str], wanted: list[str], start: int) -> int:
@@ -159,6 +173,7 @@ class WorktreeCheck:
         log: Callable[[str], None] = lambda message: None,
     ) -> None:
         self.command, self.timeout_s, self.tools, self.links, self.log = command, timeout_s, tuple(tools), links, log
+        self.untested = ""  # why the last change went through without a verdict, for the caller to pass on
         self.stop = threading.Event()  # set to give up on the check that is running
         self._closed = False
         self._env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != KEY_ENV}
@@ -169,20 +184,24 @@ class WorktreeCheck:
         self._sweep()
 
     def applies(self, tool: str) -> bool:
-        return any(fnmatchcase(tool.lower(), pattern.lower()) for pattern in self.tools)
+        names = {tool.lower(), _snake(tool)}
+        return any(fnmatchcase(name, pattern.lower()) for name in names for pattern in self.tools)
 
     def check(self, tool: str, args: Any) -> str | None:
         """Why this call is refused, or None if it may go ahead. Raises Cancelled."""
+        self.untested = ""
         try:
-            changes = [(c, self._inside(c.path)) for c in _changes(args)]
+            changes = [(c, self._inside(c.path)) for c in _changes(args, append="append" in tool.lower())]
             if not changes:
-                if isinstance(args, dict) and args.get("command") == "view":
+                view = isinstance(args, dict) and args.get("command") == "view"
+                if view and not set(args) - {"command", "path", "view_range"}:
                     return None
                 raise WorktreeError("this check doesn't know the form of its arguments")
             if any(not c.path and c.kind != "patch" for c, _ in changes):
                 raise WorktreeError("it names no file")
             changes = [(c, target) for c, target in changes if target is not None or c.kind == "patch"]
             if not changes:
+                self.untested = "it writes outside the repository"
                 self.log(f"{tool} writes outside the repository, so it wasn't tried out")
                 return None
             with self._tree() as tree:
@@ -193,16 +212,22 @@ class WorktreeCheck:
                 return None
             self._can_run(code)
             with self._tree() as tree:
-                before, _ = self._run(tree)
+                before, was = self._run(tree)
             self._can_run(before)
         except WorktreeError as exc:
             return f"the change could not be tried out: {exc}"
         except (Cancelled, RecursionError):
             raise
         except Exception as exc:  # whatever it is, a check that didn't happen can't let a change through
-            return f"the change could not be tried out ({type(exc).__name__})"
+            why = f"{exc.strerror}: {exc.filename}" if isinstance(exc, OSError) else type(exc).__name__
+            return f"the change could not be tried out ({why})"
         if before != 0:
-            self.log(f"'{self.command}' already fails without this change, so {tool} is let through")
+            self.untested = f"'{self.command}' already fails without it"
+            self.log(
+                f"{tool} was let through UNTESTED: '{self.command}' fails in a copy of the repository even without the "
+                f"change. If it passes in the real one, the copy lacks an ignored file: see --worktree-link. It said: "
+                f"{was[-300:]}"
+            )
             return None
         return (
             f"with this change '{self.command}' fails (exit {code}), and without it, it passes. Nothing was written. "
@@ -222,7 +247,7 @@ class WorktreeCheck:
         )  # fmt: skip
         if done.returncode:
             why = done.stderr.decode(errors="replace").strip().splitlines()
-            raise WorktreeError(f"git {args[0]}: {why[-1] if why else f'exit {done.returncode}'}")
+            raise WorktreeError(f"git: {why[-1] if why else f'exit {done.returncode}'}")
         return os.fsdecode(done.stdout)
 
     @contextmanager
@@ -230,7 +255,8 @@ class WorktreeCheck:
         folder = Path(tempfile.mkdtemp(prefix=f"{_PREFIX}{os.getpid()}-")).resolve()
         tree = folder / self.root.name
         try:
-            self._git(self.root, "worktree", "add", "--quiet", "--detach", str(tree), "HEAD")
+            add = ("worktree", "add", "--quiet", "--detach", str(tree), "HEAD")
+            self._git(self.root, "-c", "checkout.workers=4", *add)
             self._copy_uncommitted(tree)
             for name in self.links:
                 if (self.root / name).exists() and not os.path.lexists(tree / name):
@@ -278,7 +304,8 @@ class WorktreeCheck:
                 shutil.rmtree(target)
             elif os.path.lexists(target):
                 target.unlink()
-            shutil.copy2(source, target, follow_symlinks=False)
+            with suppress(FileNotFoundError):  # a temporary file that is gone by now
+                shutil.copy2(source, target, follow_symlinks=False)
 
     # the change
 
@@ -292,9 +319,11 @@ class WorktreeCheck:
             real = Path(os.path.realpath(self.cwd / os.path.expanduser(raw)))
         except ValueError as exc:
             raise WorktreeError("it has a path that no file can have") from exc
-        if not real.is_relative_to(self.root):
+        # The same folder can be spelled in other ways where names ignore case, as on macOS.
+        root = next((p for p in (real, *real.parents) if p == self.root or p.exists() and p.samefile(self.root)), None)
+        if root is None:
             return None
-        relative = real.relative_to(self.root)
+        relative = real.relative_to(root)
         if ".git" in (part.lower() for part in relative.parts):
             raise WorktreeError("it writes to git's own files")
         return relative
@@ -317,6 +346,8 @@ class WorktreeCheck:
         if change.kind == "write":
             return _write(path, change.text)
         source = _read(path) if path.is_file() else None
+        if change.kind == "append":
+            return _write(path, (source or "") + change.text)
         if change.kind == "replace" and not change.old and not source:
             return _write(path, change.text)
         if source is None:
@@ -327,9 +358,12 @@ class WorktreeCheck:
                 raise WorktreeError(f"{target} has no line {change.line}")
             text = change.text if change.text.endswith("\n") else change.text + "\n"
             return _write(path, "".join([*lines[: change.line], text, *lines[change.line :]]))
-        if not change.old or change.old not in source:
+        old, new = change.old, change.text
+        if old not in source and "\r\n" in source:  # servers match these regardless of the line ending
+            old, new = (re.sub(r"\r?\n", "\r\n", text) for text in (old, new))
+        if not old or old not in source:
             raise WorktreeError(f"the text to replace isn't in {target}, exactly as given")
-        _write(path, source.replace(change.old, change.text, -1 if change.every else 1))
+        _write(path, source.replace(old, new, -1 if change.every else 1))
 
     def _patch(self, tree: Path, text: str, target: Path | None) -> None:
         if "*** Begin Patch" in text:
@@ -386,13 +420,13 @@ class WorktreeCheck:
 
     # the command
 
-    def _environment(self, tree: Path) -> dict[str, str]:
+    def _environment(self, tree: Path, where: Path) -> dict[str, str]:
         # An editable install points Python at the real files, and the tests would then check those instead.
-        here = [tree, *([tree / "src"] if (tree / "src").is_dir() else [])]
+        here = [p for p in (where, where / "src", tree, tree / "src") if p.is_dir()]
         given = [Path(self.cwd, p) for p in self._env.get("PYTHONPATH", "").split(os.pathsep) if p]
         moved = [tree / p.relative_to(self.root) if p.is_relative_to(self.root) else p for p in given]
         path = os.pathsep.join(dict.fromkeys(map(str, [*moved, *here])))
-        return {**self._env, "PYTHONPATH": path, "PWD": str(tree)}
+        return {**self._env, "PYTHONPATH": path, "PWD": str(where)}
 
     def _run(self, tree: Path) -> tuple[int, str]:
         where = tree / self.cwd.relative_to(self.root)
@@ -401,8 +435,8 @@ class WorktreeCheck:
             if self._closed or self.stop.is_set():
                 raise Cancelled
             child = subprocess.Popen(
-                ["/bin/sh", "-c", self.command], cwd=where, env=self._environment(tree), stdin=subprocess.DEVNULL,
-                stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                ["/bin/sh", "-c", self.command], cwd=where, env=self._environment(tree, where),
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
             )  # fmt: skip
             deadline = time.monotonic() + self.timeout_s
             try:
@@ -411,6 +445,8 @@ class WorktreeCheck:
                         raise Cancelled
                     if time.monotonic() > deadline:
                         raise WorktreeError(f"'{self.command}' didn't finish within {self.timeout_s:g} s")
+                    if os.fstat(out.fileno()).st_size > MOST_OUTPUT:
+                        raise WorktreeError(f"'{self.command}' printed more than {MOST_OUTPUT // 10**6} MB")
             finally:
                 with suppress(ProcessLookupError, PermissionError):
                     os.killpg(child.pid, signal.SIGKILL)  # and whatever it left running

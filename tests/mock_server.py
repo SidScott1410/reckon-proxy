@@ -10,7 +10,7 @@ import time
 if "--ignore-sigterm" in sys.argv:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
-TOOLS = ["echo", "fail", "rpc_fail", "read_file", "seen", "spawn", "exit"]
+TOOLS = ["echo", "fail", "rpc_fail", "read_file", "seen", "spawn", "exit", "write_file", "move_file"]
 seen: list[str] = []
 
 

@@ -89,21 +89,23 @@ When a tool call would change a file, the proxy makes a temporary git worktree, 
 |---|---|
 | passes | the call goes to the server |
 | fails, but passes without the change | refused with `-32051` and the end of the output |
-| fails without the change too | the call goes through, and the log says so. Otherwise a broken project could never be repaired |
+| fails without the change too | the call goes through **untested**, or a broken project could never be repaired. The answer tells the agent so, and the log, the receipt and the shared ledger record it |
 | takes longer than `--verify-timeout` (120 s), or can't be started | refused |
 
-It applies to tools whose names match `write_file`, `edit_file`, `create_file`, `apply_patch`, `str_replace*` or `multi_edit`, with or without a prefix. Change that with `--worktree-tools`. It understands whole files, text replacements, insertions, unified diffs and Codex patches. **A matching call it can't work out is refused**, and so is a write into `.git`. The code policy is on as well, and runs first.
+It applies to tools with the usual names, such as `write_file`, `edit_file`, `apply_patch` and `str_replace`, also spelled `writeFile` or with a prefix. When the client lists the server's tools, the log says which are covered and which others look as if they change files. Set your own list with `--worktree-tools`. It understands whole files, appended text, text replacements, insertions, unified diffs and Codex patches. **A matching call it can't work out is refused**, and so is a write into `.git` or a call that names two files at once. A write outside the repository goes through untested. The code policy is on as well, and runs first.
 
 Changes are tried one at a time, each on top of the last. Other calls go on meanwhile. If the client cancels or disconnects, the change isn't made.
 
-Ignored files aren't in the copy. If the command needs some, link them with `--worktree-link node_modules,.venv`. They're the real ones, so a test that writes there writes to your files. For Python, the copy comes first on `PYTHONPATH`, because an editable install would otherwise test your real files.
+Ignored files aren't in the copy. If the command needs some, link them with `--worktree-link node_modules,.venv`. They're the real ones, so a test that writes there writes to your files. If something is missing, the command fails with and without the change, and every change goes through untested, so look at the log after the first one.
+
+For Python, the copy and its `src` folder come first on `PYTHONPATH`, because an editable install would otherwise test your real files. In a repository with several packages, start the proxy in the package's own folder. Run tests with the environment's own `pytest` and not with `uv run`, which would set up the environment again for the copy.
 
 What it doesn't do:
 
 - **It isn't a sandbox.** The command runs the agent's code as you, with your network and your environment, before you've looked at it.
 - **It only sees tools that change files.** Deleting, moving and shell commands aren't tried out, and neither is an agent's built-in editor.
 - **It refuses a step that only works together with the next.** The message asks the agent to send such edits together, which needs a tool that takes several.
-- **It knows what your command knows.** Without a test for it, a mistake goes through.
+- **It knows what your command knows.** Without a test for it, a mistake goes through. A test that fails at random can refuse a good change.
 - **Your own edits can get in between.** If you save a file while a change is being tried, the result is about the files as they were.
 
 ## `gateway`: model calls

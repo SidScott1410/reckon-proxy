@@ -1,4 +1,4 @@
-"""Break the code in 30 ways, one at a time in a copy, and check that the tests notice each one.
+"""Break the code in 40 ways, one at a time in a copy, and check that the tests notice each one.
 
     python benchmarks/regressions.py      # under a minute; writes benchmarks/results/regressions.json
 """
@@ -52,6 +52,19 @@ REGRESSIONS = [
      "if False:", "worktree"),
     ("A cancelled change is still made", "mcp_wrapper", "self._check.stop.set()", "pass", "worktree"),
     ("The repository's hooks run", "worktree", '"-c", "core.hooksPath=/dev/null", ', "", "worktree"),
+    ("Another spelling of a path gets around the check", "worktree",
+     "p == self.root or p.exists() and p.samefile(self.root)", "p == self.root", "worktree"),
+    ("A call can name two files", "worktree", "len(named) < len(args) or len(paths) > 1", "False", "worktree"),
+    ("Calling it a view skips the check", "worktree", ' and not set(args) - {"command", "path", "view_range"}', "",
+     "worktree"),
+    ("writeFile isn't write_file", "worktree", "{tool.lower(), _snake(tool)}", "{tool.lower()}", "worktree"),
+    ("The command's output can leak a key", "mcp_wrapper", "if self.config.secrets:  # the command", "if False:  # the",
+     "worktree"),
+    ("Changes are tried out after the budget is gone", "mcp_wrapper", "not self._affords(cost)", "False", "worktree"),
+    ("An untested change looks tested", "mcp_wrapper", "if call.note and", "if False and", "worktree"),
+    ("Tests in a subfolder import the real files", "worktree", '(where, where / "src", tree,', "(tree,", "worktree"),
+    ("Windows line endings never match", "worktree", 'and "\\r\\n" in source', "and False", "worktree"),
+    ("An append replaces the file", "worktree", '"append" if append else "write"', '"write"', "worktree"),
     ("A fleet is sized for the average hour", "placement", "max(self.busiest_hour, ", "max(0, ",
      "placement"),
     ("Tensor parallelism is free", "placement", "devices * 0.85 ** math.log2(devices)", "devices", "placement"),

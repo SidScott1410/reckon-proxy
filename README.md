@@ -19,7 +19,7 @@ uvx reckon-proxy wrap --budget-usd 2.00 --max-repeats 3 -- npx -y @modelcontextp
 
 Everything after `--` is the server you already run. The agent sees the same tools and gets the same replies, until a call would break a rule.
 
-![Benchmark card: 0.04 ms per atomic SQLite charge, 80,000 fuzz cases with no crash, 30 of 30 deliberate regressions caught, 0 runtime dependencies](https://raw.githubusercontent.com/SidScott1410/reckon-proxy/main/assets/benchmark-card.svg)
+![Benchmark card: 0.04 ms per atomic SQLite charge, 80,000 fuzz cases with no crash, 40 of 40 deliberate regressions caught, 0 runtime dependencies](https://raw.githubusercontent.com/SidScott1410/reckon-proxy/main/assets/benchmark-card.svg)
 
 ## The thesis
 
@@ -54,11 +54,11 @@ Everything after `--` is the server you already run. The agent sees the same too
 | [Shared cap](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-race-for-one-dollar) | **142 calls, $0.994 of $1.00, never over** | 12 processes, $0.007 a call, 20 races |
 | [Cost of a charge](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-cost-of-a-charge) | **0.04 ms** median, 0.08 ms at p99 | 2,000 charges from one process, nobody else waiting |
 | [Gateway latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.3 ms** on 2 KB, **6 ms** on 3.5 MB. With `--block-secrets`, 0.5 ms and 32 ms | Added to a local mock that answers at once, median of 30 |
-| [`wrap` latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.02 ms** a call, 0.08 ms with the shared ledger, secret and code checks on | 500 small calls |
+| [`wrap` latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.03 ms** a call, 0.08 ms with the shared ledger, secret and code checks on | 500 small calls |
 | [Refusals](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#refusals) | **125 of 125 refused, 0 reached the server** | 25 for each of five rules |
-| [Worktree check](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-worktree-check) | **0.08 s** with 50 files, **0.33 s** with 2,000 | Added to the time your own command takes, median of 10 |
+| [Worktree check](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-worktree-check) | **0.08 s** with 50 files, **0.27 s** with 2,000 | Added to the time your own command takes, median of 10 |
 | [Malformed input](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#malformed-input) | **80,000 cases, 0 crashes, 0 budget holds left** | Fixed seed. Its first run found two bugs in v0.3.0, fixed in v0.3.1 |
-| [Deliberate regressions](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#deliberate-regressions) | **30 of 30 caught** by the 394 tests | Our own choice of what to break |
+| [Deliberate regressions](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#deliberate-regressions) | **40 of 40 caught** by the 411 tests | Our own choice of what to break |
 
 One Apple M4, local mocks, no paid calls. The scripts and raw results are [in the repo](https://github.com/SidScott1410/reckon-proxy/tree/main/benchmarks). None of this shows that agents finish more work or spend less in real use, which we haven't measured.
 

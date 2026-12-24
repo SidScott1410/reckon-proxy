@@ -231,6 +231,12 @@ class StateDB:
 
     # spending
 
+    def affords(self, usd: Decimal) -> bool:
+        """Whether a charge would be accepted right now. Only the charge itself decides."""
+        with self._read() as db:
+            spent, reserved, budget = self._balance(db)
+        return budget is None or usd <= 0 or spent + reserved + _units(usd) <= budget
+
     def charge(self, name: str, usd: Decimal) -> None:
         """Spend a known amount now, or raise SharedOverBudget. Free calls are always allowed."""
         amount = _units(usd)
@@ -374,7 +380,7 @@ class StateDB:
             if not tokens.get("input_tokens") and not tokens.get("output_tokens"):
                 left_out += kind != "model_step"
                 continue
-            prompt, output = prompt + tokens["input_tokens"], output + tokens["output_tokens"]
+            prompt, output = prompt + tokens.get("input_tokens", 0), output + tokens.get("output_tokens", 0)
             units += amount
             if kind == "model_call":
                 requests += 1

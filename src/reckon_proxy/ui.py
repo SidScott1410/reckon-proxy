@@ -253,12 +253,13 @@ const KINDS = {
   budget_set: ["Budget set"], loop_warning: ["Loop warning", "warn"], loop_block: ["Loop blocked", "stop"],
   secret_block: ["Secret blocked", "stop"], secret_redacted: ["Secret masked", "warn"],
   code_block: ["Unsafe code blocked", "stop"],
-  verify_block: ["Failed in a worktree", "stop"], policy_block: ["Policy blocked", "stop"],
+  verify_block: ["Failed in a worktree", "stop"], untested_warning: ["Change not tested", "warn"],
+  policy_block: ["Policy blocked", "stop"],
   budget_block: ["Over budget", "stop"], unpriced_block: ["No price, blocked", "stop"],
 };
 const STOPS = [["budget_block", "over budget"], ["loop_warning", "loop warnings"], ["loop_block", "loops blocked"],
   ["secret_block", "secrets blocked"], ["secret_redacted", "secrets masked"], ["code_block", "unsafe code blocked"],
-  ["verify_block", "failed changes blocked"],
+  ["verify_block", "failed changes blocked"], ["untested_warning", "changes not tested"],
   ["policy_block", "policy blocks"]];
 
 function el(tag, text, cls) {

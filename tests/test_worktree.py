@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from reckon_proxy.cli import main
+from reckon_proxy.ledger import StateDB
 from reckon_proxy.worktree import WorktreeCheck, WorktreeError
 
 PASSES = f"{shlex.quote(sys.executable)} -c 'import calc; assert calc.add(1, 2) == 3, \"add is broken\"'"
@@ -70,6 +71,50 @@ def test_the_same_failing_change_is_a_loop(client, repo, tmp_path):
     replies = [c.call("write_file", path="calc.py", content=WRONG)["error"] for _ in range(4)]
     assert [r["code"] for r in replies] == [-32051, -32051, -32051, -32052]
     assert "Loop detected" in replies[2]["message"] and len(runs.read_text().split()) == 6
+
+
+def test_a_check_that_could_not_be_made_is_reported(client, repo, tmp_path):
+    """With a file missing from the copy, everything would otherwise go through and look checked."""
+    (repo / "vendored").mkdir()
+    (repo / "vendored/dep").write_text("")
+    receipt, db = tmp_path / "r.json", tmp_path / "s.db"
+    files = ("--state-db", str(db), "--receipt-out", str(receipt))
+    c = client(*CHECK, f"test -e vendored/dep && {PASSES}", *files, cwd=repo)
+    reply = c.call("write_file", path="calc.py", content=WRONG)
+    assert "This change was not tested" in reply["result"]["content"][-1]["text"]
+    assert "not tested" not in json.dumps(c.call("echo", x=1))
+    c.close()
+    assert json.loads(receipt.read_text())["changes_untested"] == 1
+    state = StateDB(db, "status")
+    assert [e["name"] for e in state.events() if e["kind"] == "untested_warning"] == ["write_file"]
+    state.close()
+    log = c.stderr.decode()
+    assert "UNTESTED" in log and "--worktree-link" in log
+
+
+def test_a_credential_in_the_output_stays_here(client, repo):
+    token = "ghp_" + "a1B2c3D4e5" * 3 + "f6G7h8"
+    command = f"{PASSES} || (echo key={token[:9]}''{token[9:]}; exit 1)"
+    c = client(*CHECK, command, "--block-secrets", cwd=repo)
+    message = c.call("write_file", path="calc.py", content=WRONG)["error"]["message"]
+    assert "key=" in message and token not in message
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_nothing_runs_for_a_call_the_budget_refuses(client, repo, tmp_path, shared):
+    runs = tmp_path / "runs"
+    options = ["--state-db", str(tmp_path / "s.db")] if shared else []
+    c = client(*CHECK, f"echo x >> {runs}", "--budget-usd", "0.01", *options, cwd=repo)
+    codes = [c.call("write_file", path=f"{n}.py", content="").get("error", {}).get("code") for n in range(2)]
+    assert codes == [None, -32050] and runs.read_text().split() == ["x"]
+
+
+def test_it_says_which_tools_it_covers(client, repo):
+    c = client(*CHECK, "true", cwd=repo)
+    c.request("tools/list")
+    c.close()
+    log = c.stderr.decode()
+    assert "worktree check: write_file" in log and "may change files: move_file" in log
 
 
 def test_the_next_change_is_tried_on_top_of_the_last(client, repo):
@@ -139,13 +184,16 @@ def test_a_killed_proxy_is_cleaned_up_after_by_the_next(client, repo, tmp_path):
     git(repo, "worktree", "remove", str(mine))
 
 
-def refused(args, tool="edit_file", command=PASSES, **options):
-    return WorktreeCheck(command, **options).check(tool, args)
+def refused(args, tool="edit_file", command=PASSES, untested="", **options):
+    check = WorktreeCheck(command, **options)
+    why = check.check(tool, args)
+    assert untested in check.untested and bool(untested) == bool(check.untested)  # or a pass could mean nothing
+    return why
 
 
 def test_a_repository_that_already_fails_blames_nobody(repo):
     (repo / "calc.py").write_text(WRONG)
-    assert refused({"path": "other.py", "content": "x = 1\n"}) is None
+    assert refused({"path": "other.py", "content": "x = 1\n"}, untested="already fails") is None
 
 
 def test_the_copy_has_what_is_not_committed(repo):
@@ -207,6 +255,30 @@ def test_every_form_of_edit(repo, form):
     assert (repo / "calc.py").read_text() == GOOD
 
 
+def test_the_same_file_under_another_spelling(repo):
+    other = repo.parent / "PROJECT"
+    if not other.exists():
+        pytest.skip("names are case-sensitive here")
+    assert "add is broken" in refused({"path": str(other / "calc.py"), "content": WRONG})
+
+
+@pytest.mark.parametrize("name", ["writeFile", "write-file", "Edit", "fs_append_file", "replace_in_file", "edit_block"])
+def test_common_names_are_covered(repo, name):
+    assert WorktreeCheck("true").applies(name)
+
+
+def test_appending_windows_lines_and_several_replacements(repo):
+    more = {"path": "calc.py", "content": "add = None\n"}
+    for tool, args in [("append_file", more), ("write_file", {**more, "mode": "append"})]:
+        assert "not callable" in refused(args, tool)
+    assert refused(more, "append_file", command="grep -q 'a + b' calc.py && grep -q None calc.py") is None
+    (repo / "calc.py").write_bytes(GOOD.replace("\n", "\r\n").encode())
+    edit = {"path": "calc.py", "old_string": "b):\n    return a + b", "new_string": "b):\n    return a - b"}
+    assert "add is broken" in refused(edit)
+    many = {"path": "calc.py", "old_string": "a", "new_string": "z", "expected_replacements": 4}
+    assert refused(many, command="! grep -q a calc.py || ! test -s calc.py") is None
+
+
 def test_patches_that_delete_and_move(repo):
     remove = "*** Begin Patch\n*** Delete File: calc.py\n*** End Patch"
     move = "*** Begin Patch\n*** Update File: calc.py\n*** Move to: {}\n@@\n def add(a, b):\n*** End Patch"
@@ -221,7 +293,10 @@ def test_patches_that_delete_and_move(repo):
         {"path": "calc.py", "edits": [{"oldText": "a + b", "newText": "b + a"}, {"somehow": "else"}]},
         {"path": "calc.py", "code_edit": "..."}, {"content": "no path"}, {"path": "calc.py", "content": 5}, {},
         {"path": "calc.py", "old_string": "not there", "new_string": ""},
-        {"path": "calc.py", "content": "x", "mode": "append"},
+        {"path": "calc.py", "content": "x", "mode": "prepend"},
+        {"path": "calc.py", "content": "eA==", "encoding": "base64"},
+        {"path": "other.py", "file_path": "calc.py", "content": "x"}, {"path": "a", "newText": "x", "new_text": "y"},
+        {"command": "view", "path": "calc.py", "body": "x"},
         {"path": "calc.py", "content": "\ud800"},
         {"patch": diff("x", old="not there")}, {"patch": CODEX.replace("a + b", "not there")},
         {"patch": CODEX.replace("sub/new.py", "../new.py")}, {"patch": diff("x").replace("calc.py", "../calc.py")},
@@ -239,7 +314,8 @@ def test_gits_own_files_are_off_limits(repo, path):
 
 def test_looking_at_a_file_or_writing_elsewhere_is_not_a_change(repo, tmp_path):
     assert refused({"command": "view", "path": "calc.py"}, command="false") is None
-    assert refused({"path": str(tmp_path / "notes.txt"), "content": "x"}, command="false") is None
+    elsewhere = {"path": str(tmp_path / "notes.txt"), "content": "x"}
+    assert refused(elsewhere, command="false", untested="outside the repository") is None
     assert not (tmp_path / "notes.txt").exists()
 
 
@@ -270,6 +346,9 @@ def test_a_subfolder_is_where_the_command_runs(repo, monkeypatch):
     patch = "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-a\n+b\n"
     assert refused({"patch": patch}, command="grep -q b f.txt") is None
     assert refused({"path": "f.txt", "content": "b"}, command="grep -q b f.txt") is None
+    (repo / "sub/src").mkdir()
+    (repo / "sub/src/deep.py").write_text(GOOD)
+    assert "add is broken" in refused({"path": "src/deep.py", "content": WRONG}, command=PASSES.replace("calc", "deep"))
 
 
 def test_commands_that_hang_or_do_not_exist(repo):
@@ -278,6 +357,7 @@ def test_commands_that_hang_or_do_not_exist(repo):
     assert "didn't finish within 0.3 s" in refused(change, command="sleep 20", timeout_s=0.3)
     assert time.monotonic() - began < 5
     assert "can't run" in refused(change, command="no-such-command-here")
+    assert "printed more than" in refused(change, command="yes", timeout_s=5)
 
 
 def test_long_output_keeps_its_end(repo):
