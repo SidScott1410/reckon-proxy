@@ -24,6 +24,7 @@ _PATTERNS = {
     r"[A-Za-z0-9_-]{20,}",
     "GitHub token": r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})",
     "AWS access key": _START + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])",
+    "Google API key": _START + r"AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])",
     "PyPI token": _START + r"pypi-(?=[a-z0-9_-]*[A-Z])[A-Za-z0-9_-]{32,}",
     # The rest of the key too, if it is there, with real line breaks or with the \n of a JSON string.
     "private key": r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
@@ -38,12 +39,13 @@ _HINTS = {
     "sk- key": ("sk-",),
     "GitHub token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
     "AWS access key": ("AKIA", "ASIA"),
+    "Google API key": ("AIza",),
     "PyPI token": ("pypi-",),
     "private key": ("PRIVATE KEY",),
 }
 
 # What the provider itself produced and checks when it comes back. Changing it would break the conversation.
-_OPAQUE = {"signature", "encrypted_content", "thinking"}
+_OPAQUE = {"signature", "encrypted_content", "thinking", "thoughtSignature", "thought_signature"}
 
 
 @dataclass

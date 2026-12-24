@@ -13,6 +13,7 @@ import pytest
 from mock_upstream import Upstream
 
 OPUS, GPT, SOL = "claude-opus-5-6", "gpt-4.1", "gpt-6.2-sol"
+CARBON = "gemini-4-carbon"
 MOCK = [sys.executable, str(Path(__file__).with_name("mock_server.py"))]
 
 
@@ -91,7 +92,8 @@ class Gateway:
         self.receipt_path = receipt
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "reckon_proxy.cli", "gateway", "--port", "0", "--receipt-out", str(receipt),
-             "--anthropic-upstream", upstream.url, "--openai-upstream", upstream.url, *options],
+             "--anthropic-upstream", upstream.url, "--openai-upstream", upstream.url,
+             "--google-upstream", upstream.url, *options],
             stderr=subprocess.PIPE, text=True, env={**os.environ, **(env or {})},
         )  # fmt: skip
         self.log = self.proc.stderr.readline()
@@ -114,6 +116,14 @@ class Gateway:
         conn.close()
         return response, data
 
+    def get(self, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", path, headers=headers or {})
+        response = conn.getresponse()
+        response.read()
+        conn.close()
+        return response
+
     def claude(self, messages=None, **extra):
         body = {"model": OPUS, "max_tokens": 100, "messages": messages or [{"role": "user", "content": "hi"}], **extra}
         return self.post("/v1/messages?beta=true", body, {"x-api-key": "k-123", "anthropic-version": "2023-06-01"})
@@ -125,6 +135,13 @@ class Gateway:
     def codex(self, items=None, **extra):
         body = {"model": SOL, "input": items or "hi", "store": False, **extra}
         return self.post("/v1/responses", body, {"Authorization": "Bearer k-123"})
+
+    def gemini(self, contents=None, stream="", query="", **extra):
+        body = {"contents": contents or [{"role": "user", "parts": [{"text": "hi"}]}], **extra}
+        method = "streamGenerateContent" if stream else "generateContent"
+        query = "&".join(q for q in ("alt=sse" if stream == "sse" else "", query) if q)
+        path = f"/v1beta/models/{CARBON}:{method}" + (f"?{query}" if query else "")
+        return self.post(path, body, {"x-goog-api-key": "k-123"})
 
     def stop(self, sig=signal.SIGTERM):
         self.proc.send_signal(sig)

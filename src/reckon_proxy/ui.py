@@ -222,6 +222,8 @@ tr.warn .what { color: var(--held); }
 <div class="legend">
   <span><i class="key spent"></i>Spent <b id="spent"></b></span>
   <span><i class="key held"></i>On hold <b id="held"></b></span>
+  <span id="routing" title="The same tokens at the prices of the models asked for, less what they cost" hidden>
+    Saved by routing <b id="saved"></b></span>
   <span>Left <b id="left"></b></span>
   <span>Running <b id="running"></b></span>
 </div>
@@ -255,6 +257,8 @@ const KINDS = {
   code_block: ["Unsafe code blocked", "stop"],
   verify_block: ["Failed in a worktree", "stop"], untested_warning: ["Change not tested", "warn"],
   policy_block: ["Policy blocked", "stop"],
+  routed: ["Sent to a cheaper model"], route_escalated: ["Back to the model asked for", "warn"],
+  route_fallback: ["Cheaper model failed", "warn"],
   budget_block: ["Over budget", "stop"], unpriced_block: ["No price, blocked", "stop"],
 };
 const STOPS = [["budget_block", "over budget"], ["loop_warning", "loop warnings"], ["loop_block", "loops blocked"],
@@ -272,12 +276,15 @@ function el(tag, text, cls) {
 function detail(e) {
   const d = e.details;
   if (e.kind === "budget_set") return usd(d.budget_usd);
+  if (d.asked_for) return `${e.name} for ${d.asked_for}: ${d.why}`;
+  if (d.was) return `${e.name}, was ${d.was}: ${d.why}`;
+  if (d.to) return `${e.name} ${d.why}, now ${d.to}`;
   if (d.tool) return `${d.tool}, ${d.identical_failures} times`;
   if (d.identical_failures) return `${e.name}, ${d.identical_failures} times`;
   if (d.kinds) return `${e.name}: ${d.kinds.join(", ")}`;
   if (d.input_tokens !== undefined)
     return `${e.name}, ${d.input_tokens.toLocaleString()} in, ${d.output_tokens.toLocaleString()} out` +
-      (d.estimated ? " (estimated)" : "");
+      (d.estimated ? " (estimated)" : "") + (d.routed_from ? `, saved about ${usd(d.saved_usd)}` : "");
   return e.name;
 }
 
@@ -320,6 +327,8 @@ function show(s) {
   $("gauge").setAttribute("aria-valuenow", Math.round(100 * used / scale));
   $("spent").textContent = usd(s.spent_usd);
   $("held").textContent = usd(s.reserved_usd);
+  $("routing").hidden = !s.routing.requests;
+  $("saved").textContent = `about ${usd(s.routing.saved_usd)}`;
   $("left").textContent = cap === null ? "no limit" : usd(Math.max(0, cap - used));
   const count = kind => s.sessions.filter(x => x.kind === kind).length;
   $("running").textContent = `${count("gateway")} gateway, ${count("wrap")} wrap`;

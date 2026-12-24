@@ -1,4 +1,4 @@
-"""A stand-in for api.anthropic.com and api.openai.com, on loopback. It records what it was sent."""
+"""A stand-in for the Anthropic, OpenAI and Gemini APIs, on loopback. It records what it was sent."""
 
 import json
 import threading
@@ -16,6 +16,10 @@ RESPONSES_USAGE = {
     "output_tokens": 500, "output_tokens_details": {"reasoning_tokens": 300}, "total_tokens": 10_500,
 }  # fmt: skip
 GPT_USAGE = {"prompt_tokens": 10_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 8000}}
+GEMINI_USAGE = {
+    "promptTokenCount": 10_000, "cachedContentTokenCount": 6000, "candidatesTokenCount": 300,
+    "thoughtsTokenCount": 200, "totalTokenCount": 10_500, "serviceTier": "standard",
+}  # fmt: skip
 
 
 class Upstream:
@@ -25,6 +29,7 @@ class Upstream:
         self.item: dict | None = None  # an output item the Responses API streams but leaves out of the final reply
         self.extra: dict = {}  # merged into the next Responses API replies
         self.status = 200
+        self.failing: dict[str, int] = {}  # by model, a status to answer with. 0 hangs up, -1 breaks off a stream
         self.stall = threading.Event()  # when set, streams stop after their first text and wait
         upstream = self
 
@@ -41,13 +46,24 @@ class Upstream:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 upstream.requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
-                if upstream.status == 0:  # hang up without answering
+                model = body.get("model") or self.path.rpartition("/")[2].partition(":")[0]
+                status = upstream.failing.get(model, upstream.status)
+                if status == 0:  # hang up without answering
                     self.close_connection = True
                     return
-                if upstream.status != 200:
-                    return self.reply({"type": "error", "error": {"type": "overloaded_error"}}, upstream.status)
+                if status == -1:
+                    self.start_stream()
+                    self.raw(b'data: {"type": "ping"}\n\n')
+                    self.close_connection = True
+                    return
+                if status != 200:
+                    return self.reply({"type": "error", "error": {"type": "overloaded_error"}}, status)
                 if "count_tokens" in self.path:
                     return self.reply({"input_tokens": 7})
+                if ":countTokens" in self.path:
+                    return self.reply({"totalTokens": 7})
+                if ":generateContent" in self.path or ":streamGenerateContent" in self.path:
+                    return self.gemini_reply()
                 claude = self.path.startswith("/v1/messages")
                 if self.path.startswith("/v1/responses"):
                     return self.responses_reply(body)
@@ -130,6 +146,32 @@ class Upstream:
                     if i == len(events) - 1:
                         self.wait()
                     self.raw(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+                self.wfile.write(b"0\r\n\r\n")
+
+            def gemini_reply(self):
+                def piece(usage, **candidate):
+                    content = {"role": "model", "parts": [{"text": "h" * 400}]}
+                    return {"candidates": [{"content": content, **candidate}], "usageMetadata": usage, **upstream.extra}
+
+                usage = {**GEMINI_USAGE, **upstream.usage}
+                if ":generateContent" in self.path:
+                    return self.reply(piece(usage, finishReason="STOP"))
+                early = {k: v for k, v in usage.items() if k in ("promptTokenCount", "cachedContentTokenCount")}
+                pieces = [piece(early), piece(usage, finishReason="STOP")]
+                sse = "alt=sse" in self.path
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream" if sse else "application/json; charset=UTF-8")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                for i, data in enumerate(pieces):
+                    if i:
+                        self.wait()
+                    if sse:
+                        self.raw(f"data: {json.dumps(data)}\r\n\r\n".encode())
+                    else:  # one array, pretty-printed, that is sent bit by bit
+                        self.raw((",\r\n" if i else "[").encode() + json.dumps(data, indent=2).encode() + b"\n")
+                if not sse:
+                    self.raw(b"]\r\n\r\n")
                 self.wfile.write(b"0\r\n\r\n")
 
             def wait(self):

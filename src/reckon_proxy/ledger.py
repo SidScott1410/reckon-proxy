@@ -346,6 +346,10 @@ class StateDB:
                 {"id": i, "kind": kind, "pid": pid, "started_at": at} for i, kind, pid, at in sessions if _alive(pid)
             ]
             last = db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
+            routed, saved = db.execute(
+                "SELECT count(*), coalesce(sum(json_extract(details, '$.saved_usd')), 0) FROM events"
+                " WHERE kind = 'model_call' AND details LIKE '%\"saved_usd\"%'"
+            ).fetchone()
 
         def rows(source: str) -> list[dict[str, Any]]:
             return [
@@ -362,6 +366,7 @@ class StateDB:
             "events": {kind: kinds[kind] for kind in sorted(kinds)},
             "models": rows("gateway"),
             "tools": rows("wrap"),
+            "routing": {"requests": routed, "saved_usd": round(saved, 9)},
             "sessions": running,
             "last_event": last,
         }

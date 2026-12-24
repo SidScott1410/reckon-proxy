@@ -6,13 +6,15 @@ Nothing is guessed: a model that isn't listed has no price, and the gateway says
 Read 2026-12-23 from
   https://platform.claude.com/docs/en/about-claude/pricing
   https://developers.openai.com/api/docs/pricing (and /models/<id> for the retired models)
+  https://ai.google.dev/gemini-api/docs/pricing
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -159,6 +161,41 @@ _OPENAI_FAST = {
     "gpt-4o-mini": Decimal(5) / Decimal(3),
 }
 
+# model, input, output, cached input. Google's price list doesn't charge for writing to its implicit cache.
+_GOOGLE = """
+gemini-4-carbon                     4    20   0.20
+gemini-4-neon                       3    15   0.15
+gemini-helium                       1.50 7.50 0.075
+gemini-4-hydrogen                   1.50 7.50 0.075
+gemini-3.8-flash                    0.75 3.75 0.075
+gemini-3.6-flash                    0.75 3.75 0.075
+gemini-3.5-flash-lite               0.30 2.50 0.03
+gemini-3.1-flash-lite               0.25 1.50 0.025
+gemini-3.1-pro-preview              2    12   0.20
+gemini-3.1-pro-preview-customtools  2    12   0.20
+gemini-3-flash-preview              0.50 3    0.05
+gemini-2.5-flash-lite               0.10 0.40 0.01
+"""
+_GOOGLE_LONG = ("gemini-3-1-pro-preview", "gemini-3-1-pro-preview-customtools")  # over 200k: 2x input, 1.5x output
+# These two are at half price until the end of 2026.
+_GOOGLE_PROMOTION = ("gemini-3-8-flash", "gemini-3-6-flash")
+_PROMOTION_ENDS = date(2027, 1, 1)
+_GOOGLE_AUDIO = {  # what audio input costs, as a multiple of text. The other models charge the same for both.
+    "gemini-3-1-flash-lite": 2,
+    "gemini-3-flash-preview": 2,
+    "gemini-2-5-flash-lite": 3,
+}
+_GOOGLE_TIERS = {"flex": Decimal("0.5"), "priority": Decimal("1.8")}
+_GOOGLE_FLEX_CACHE = {  # flex is half price, except for cached input on these
+    "gemini-3-5-flash-lite": Decimal("0.02"),
+    "gemini-3-1-pro-preview": Decimal("0.20"),
+    "gemini-3-1-pro-preview-customtools": Decimal("0.20"),
+    "gemini-3-flash-preview": Decimal("0.05"),
+    "gemini-2-5-flash-lite": Decimal("0.01"),
+}
+GOOGLE_SEARCH_USD = Decimal("0.014")  # Google Search or Maps, per query, after 5,000 free ones a month
+GOOGLE_OLD_SEARCH_USD = Decimal("0.035")  # Gemini 2.5, per request that was grounded, after 1,500 free ones a day
+
 _DATE = re.compile(r"-(?:\d{8}|\d{4}-\d\d-\d\d|latest)$")
 _NOT_AN_ALIAS = {"gpt-4o-2024-05-13"}  # a snapshot with its own, higher price
 
@@ -174,6 +211,11 @@ def key(model: str) -> str:
 def _bundled() -> dict[str, Price]:
     rows = [_anthropic(r) for r in _ANTHROPIC.strip().splitlines()]
     rows += [_openai(r) for r in _OPENAI.strip().splitlines()]
+    for model, inp, out, read in map(str.split, _GOOGLE.strip().splitlines()):
+        price = Price(Decimal(inp), Decimal(out), Decimal(read))
+        if key(model) in _GOOGLE_LONG:
+            price = replace(price, long_over=200_000, long_input=Decimal(2), long_output=Decimal("1.5"))
+        rows.append((model, price))
     table = {key(model): price for model, price in rows}
     table["claude-haiku-5-5"] = replace(
         table["claude-haiku-5-5"], long_over=100_000, long_input=Decimal(5), long_output=Decimal(5)
@@ -181,8 +223,18 @@ def _bundled() -> dict[str, Price]:
     return table
 
 
+def _today() -> date:
+    return datetime.now(UTC).date()
+
+
 class PriceBook:
-    def __init__(self, overrides: Mapping[str, tuple[Decimal, ...]] | None = None, records: Iterable[Any] = ()) -> None:
+    def __init__(
+        self,
+        overrides: Mapping[str, tuple[Decimal, ...]] | None = None,
+        records: Iterable[Any] = (),
+        today: Callable[[], date] = _today,
+    ) -> None:
+        self._today = today
         self._table = _bundled()
         self.live = self._merge(records)
         for model, (inp, out, *cached) in (overrides or {}).items():
@@ -193,7 +245,11 @@ class PriceBook:
             self._table[key(model)] = replace(base, input=inp, output=out, cache_read=read, source="override")
 
     def get(self, model: str) -> Price | None:
-        return self._table.get(key(model))
+        name = key(model)
+        price = self._table.get(name)
+        if price and price.source == "bundled" and name in _GOOGLE_PROMOTION and self._today() >= _PROMOTION_ENDS:
+            return replace(price, input=price.input * 2, output=price.output * 2, cache_read=price.cache_read * 2)
+        return price
 
     def _merge(self, records: Iterable[Any]) -> int:
         """Take tokenprice's figures for models sold directly by their maker. Returns how many it used.
@@ -204,7 +260,7 @@ class PriceBook:
         found: dict[str, set[tuple[Decimal, Decimal, Decimal | None]]] = {}
         for r in records:
             maker, _, model = r.model_raw.rpartition("/")
-            if r.provider not in ("anthropic", "openai") or maker not in ("", r.provider) or ":" in model:
+            if r.provider not in ("anthropic", "openai", "google") or maker not in ("", r.provider) or ":" in model:
                 continue
             cached = None if r.cached_input_per_m is None else Decimal(str(r.cached_input_per_m))
             figures = (Decimal(str(r.input_per_m)), Decimal(str(r.output_per_m)), cached)
@@ -349,3 +405,39 @@ def responses_charges(
     usd += drawn / MILLION + (CONTAINER_USD if container else 0)
     exact = charge.exact and not (drawn or container or "image_generation_call" in kinds)
     return [Charge(model, replace(charge.usage, web_searches=searches), usd, exact)]
+
+
+def _audio_tokens(details: Any) -> int:
+    entries = details if isinstance(details, list) else []
+    return sum(_int(d.get("tokenCount")) for d in entries if isinstance(d, dict) and d.get("modality") == "AUDIO")
+
+
+def google_charges(book: PriceBook, model: str, raw: dict[str, Any], searches: int = 0) -> list[Charge]:
+    """`promptTokenCount` includes what was cached. Thinking and tool results are counted apart, and billed too.
+
+    Some searches a month are free, and which ones isn't reported, so a reply with any is charged in full and marked
+    as an estimate. So is everything on a free key, which has no bill at all.
+    """
+    name, price = key(model), book.get(model)
+    prompt = _int(raw.get("promptTokenCount"))
+    read = min(prompt, _int(raw.get("cachedContentTokenCount")))
+    usage = Usage(
+        input=prompt - read + _int(raw.get("toolUsePromptTokenCount")),
+        output=_int(raw.get("candidatesTokenCount")) + _int(raw.get("thoughtsTokenCount")),
+        cache_read=read,
+    )
+    if price is None:
+        return [Charge(model, usage, Decimal(0), exact=False)]
+    tier = str(raw.get("serviceTier") or "standard").lower()
+    known = tier in ("standard", "unspecified", "service_tier_unspecified", *_GOOGLE_TIERS)
+    multiplier = _GOOGLE_TIERS.get(tier, Decimal(1)) if known else _GOOGLE_TIERS["priority"]  # the dearest there is
+    if tier == "flex" and price.source == "bundled" and name in _GOOGLE_FLEX_CACHE:
+        price = replace(price, cache_read=_GOOGLE_FLEX_CACHE[name] / multiplier)
+    usd = cost(price, usage, multiplier)
+    if (times := _GOOGLE_AUDIO.get(name, 1)) > 1:
+        heard = min(read, _audio_tokens(raw.get("cacheTokensDetails")))
+        fresh = min(prompt, _audio_tokens(raw.get("promptTokensDetails"))) - heard
+        usd += (times - 1) * (price.input * max(0, fresh) + price.cache_read * heard) * multiplier / MILLION
+    if searches:
+        usd += GOOGLE_OLD_SEARCH_USD if name.startswith("gemini-2") else searches * GOOGLE_SEARCH_USD
+    return [Charge(model, replace(usage, web_searches=searches), usd, exact=known and not searches)]

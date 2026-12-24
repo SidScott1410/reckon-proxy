@@ -1,5 +1,5 @@
-"""Command line: `wrap` proxies an MCP server, `gateway` proxies LLM APIs, `status` and `ui` show a budget they share,
-`estimate` prices its traffic on GPUs, and `verify` checks a receipt."""
+"""Command line: `wrap` and `wrap-http` proxy an MCP server, `gateway` proxies LLM APIs, `status` and `ui` show a budget
+they share, `estimate` prices its traffic on GPUs, and `verify` checks a receipt."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import __version__, gateway, placement, receipt, ui
+from . import __version__, gateway, http_mcp, placement, receipt, router, ui
 from .ledger import LedgerError, StateDB
 from .mcp_wrapper import Config, Guard, log, run
 from .policy import CodePolicy, Policy
@@ -60,6 +60,16 @@ def _upstream(text: str) -> str:
     if url.scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"):
         raise argparse.ArgumentTypeError("API keys would travel unencrypted: use https, or http to this machine only")
     return text
+
+
+def _route_target(text: str) -> router.Target:
+    """TIER=MODEL[,BASE_URL]"""
+    tier, _, rest = text.partition("=")
+    model, comma, url = rest.partition(",")
+    if tier not in router.TIERS or not model.strip() or bool(comma) != bool(url.strip()):
+        raise argparse.ArgumentTypeError(f"expected easy=MODEL or medium=MODEL, or MODEL,BASE_URL, got '{text}'")
+    # Clients are told a base URL that ends in /v1, which is part of the path here.
+    return router.Target(tier, model.strip(), _upstream(url.strip().rstrip("/").removesuffix("/v1")) if comma else None)
 
 
 def _port(text: str) -> int:
@@ -126,13 +136,22 @@ def _key_source(text: str) -> tuple[str, str]:
             provider = gateway.ANTHROPIC
         elif value.startswith("sk-"):
             provider = gateway.OPENAI
+        elif value.startswith("AIza"):
+            provider = gateway.GOOGLE
         else:
             raise argparse.ArgumentTypeError(
-                f"can't tell whose key ${variable} is: write anthropic={variable} or openai={variable}"
+                f"can't tell whose key ${variable} is: write anthropic=, openai= or google={variable}"
             )
-    if provider not in (gateway.ANTHROPIC, gateway.OPENAI):
-        raise argparse.ArgumentTypeError(f"expected anthropic={variable} or openai={variable}, got '{text}'")
+    if provider not in (gateway.ANTHROPIC, gateway.OPENAI, gateway.GOOGLE):
+        raise argparse.ArgumentTypeError(f"expected anthropic=, openai= or google={variable}, got '{text}'")
     return provider, value
+
+
+def _bearer(variable: str) -> str:
+    value = os.environ.get(variable, "").strip()
+    if len(value) < 8 or not value.isascii() or not value.isprintable() or " " in value:
+        raise argparse.ArgumentTypeError(f"${variable} does not hold a token")
+    return value
 
 
 def _shared_options(parser: argparse.ArgumentParser) -> None:
@@ -144,17 +163,9 @@ def _shared_options(parser: argparse.ArgumentParser) -> None:
     secret.add_argument("--redact-secrets", action="store_true", help="mask credentials and go on")
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="reckon-proxy", description=__doc__)
-    parser.add_argument("--version", action="version", version=f"reckon-proxy {__version__}")
-    sub = parser.add_subparsers(dest="subcommand", required=True)
-
-    wrap = sub.add_parser(
-        "wrap",
-        help="proxy a stdio MCP server",
-        usage="reckon-proxy wrap [options] -- <command> [args...]",
-    )
-    money = wrap.add_argument_group("budget")
+def _guard_options(parser: argparse.ArgumentParser) -> None:
+    """The checks that work for any MCP server."""
+    money = parser.add_argument_group("budget")
     money.add_argument("--budget-usd", type=_usd, metavar="USD", help="refuse any paid call that would pass this total")
     money.add_argument(
         "--cost", type=_price, action="append", default=[], metavar="TOOL=USD", help="price of one call (repeatable)"
@@ -166,7 +177,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="USD",
         help="price of a call to any tool without --cost (default: 0.01, a placeholder)",
     )
-    loops = wrap.add_argument_group("loops")
+    loops = parser.add_argument_group("loops")
     loops.add_argument(
         "--max-repeats", type=_count, default=3, metavar="N", help="identical failures that make a loop (0: off)"
     )
@@ -176,7 +187,7 @@ def _parser() -> argparse.ArgumentParser:
     loops.add_argument(
         "--loop-cooldown", type=_count, default=60, metavar="SECONDS", help="how long --on-loop block lasts"
     )
-    policy = wrap.add_argument_group("policy")
+    policy = parser.add_argument_group("policy")
     policy.add_argument(
         "--deny-tools", type=_names, action="extend", default=[], metavar="GLOBS", help="comma-separated tool names"
     )
@@ -202,6 +213,19 @@ def _parser() -> argparse.ArgumentParser:
     policy.add_argument(
         "--semgrep-config", type=_existing, metavar="PATH", help="also check file writes with semgrep and these rules"
     )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="reckon-proxy", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"reckon-proxy {__version__}")
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    wrap = sub.add_parser(
+        "wrap",
+        help="proxy a stdio MCP server",
+        usage="reckon-proxy wrap [options] -- <command> [args...]",
+    )
+    _guard_options(wrap)
     trial = wrap.add_argument_group("worktree check")
     trial.add_argument(
         "--worktree-check",
@@ -233,11 +257,25 @@ def _parser() -> argparse.ArgumentParser:
         "--receipt-out", type=Path, metavar="PATH", help="write a JSON receipt on exit (a directory: one per session)"
     )
 
+    remote = sub.add_parser("wrap-http", help="proxy an MCP server that is reached over HTTP")
+    remote.add_argument("--target-url", type=_upstream, required=True, metavar="URL", help="where the MCP server is")
+    remote.add_argument(
+        "--port", type=_port, default=4812, help="port on 127.0.0.1 (default: 4812; 0 picks a free one)"
+    )
+    remote.add_argument(
+        "--bearer-env", type=_bearer, metavar="VAR", help="send the token in this variable instead of the client's"
+    )
+    _guard_options(remote)
+    _shared_options(remote)
+    remote.add_argument(
+        "--receipt-out", type=Path, metavar="PATH", help="write a JSON receipt on exit (a directory: one per session)"
+    )
+
     verify = sub.add_parser("verify", help=f"check a receipt's signature with ${receipt.KEY_ENV}")
     verify.add_argument("receipt", type=Path)
 
     gate = sub.add_parser(
-        "gateway", help="proxy the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses APIs"
+        "gateway", help="proxy the Anthropic Messages, OpenAI Chat Completions and Responses, and Gemini APIs"
     )
     gate.add_argument("--port", type=_port, default=4810, help="port on 127.0.0.1 (default: 4810; 0 picks a free one)")
     gate.add_argument("--budget-usd", type=_usd, metavar="USD", help="refuse new requests once this is spent")
@@ -269,11 +307,27 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="[PROVIDER=]VAR",
-        help="use the API key in this variable instead of the client's (repeatable, for anthropic and openai)",
+        help="use the API key in this variable instead of the client's (repeatable, for anthropic, openai and google)",
+    )
+    gate.add_argument(
+        "--route-policy",
+        choices=[router.AUTO, router.CONSERVATIVE],
+        help="send tasks that look small to a cheaper model (auto: easy and medium ones, conservative: easy ones only)",
+    )
+    gate.add_argument(
+        "--route-target",
+        type=_route_target,
+        action="append",
+        default=[],
+        metavar="TIER=MODEL[,BASE_URL]",
+        help="the model for easy or medium tasks, or one on an OpenAI-compatible server (repeatable)",
     )
     _shared_options(gate)
     gate.add_argument("--anthropic-upstream", type=_upstream, default="https://api.anthropic.com", metavar="URL")
     gate.add_argument("--openai-upstream", type=_upstream, default="https://api.openai.com", metavar="URL")
+    gate.add_argument(
+        "--google-upstream", type=_upstream, default="https://generativelanguage.googleapis.com", metavar="URL"
+    )
     gate.add_argument(
         "--receipt-out", type=Path, metavar="PATH", help="write a JSON receipt on exit (a directory: one per session)"
     )
@@ -318,6 +372,29 @@ def _shared(state: StateDB) -> dict[str, Any]:
     return {"spent_usd": float(now.spent), "reserved_usd": float(now.reserved), "budget_usd": budget}
 
 
+def _guard(
+    args: argparse.Namespace, state: StateDB | None, worktree: WorktreeCheck | None = None, *known: str
+) -> Guard:
+    code = None
+    wanted = args.allow_paths or args.deny_patterns or args.semgrep_config or worktree
+    if args.code_policy or args.code_policy is None and wanted:
+        code = CodePolicy(args.deny_patterns, str(args.semgrep_config) if args.semgrep_config else None)
+    return Guard(
+        Config(
+            budget_usd=args.budget_usd,
+            costs=dict(args.cost),
+            default_cost=args.default_cost,
+            max_repeats=args.max_repeats,
+            on_loop=args.on_loop,
+            loop_cooldown_s=args.loop_cooldown,
+            policy=Policy(args.deny_tools, args.allow_paths, args.path_args, code),
+            secrets=_secret_guard(args, *known),
+            state=state,
+            worktree=worktree,
+        )
+    )
+
+
 def _wrap(args: argparse.Namespace, command: list[str], state: StateDB | None) -> int:
     worktree = None
     if args.worktree_check:
@@ -328,24 +405,7 @@ def _wrap(args: argparse.Namespace, command: list[str], state: StateDB | None) -
         except (WorktreeError, OSError) as exc:
             log(f"--worktree-check needs a git repository with a commit: {exc}")
             return 2
-    code = None
-    wanted = args.allow_paths or args.deny_patterns or args.semgrep_config or args.worktree_check
-    if args.code_policy or args.code_policy is None and wanted:
-        code = CodePolicy(args.deny_patterns, str(args.semgrep_config) if args.semgrep_config else None)
-    guard = Guard(
-        Config(
-            budget_usd=args.budget_usd,
-            costs=dict(args.cost),
-            default_cost=args.default_cost,
-            max_repeats=args.max_repeats,
-            on_loop=args.on_loop,
-            loop_cooldown_s=args.loop_cooldown,
-            policy=Policy(args.deny_tools, args.allow_paths, args.path_args, code),
-            secrets=_secret_guard(args),
-            state=state,
-            worktree=worktree,
-        )
-    )
+    guard = _guard(args, state, worktree)
     try:
         code, reason = run(command, guard)
     except OSError as exc:
@@ -353,7 +413,22 @@ def _wrap(args: argparse.Namespace, command: list[str], state: StateDB | None) -
         return 127
 
     # Only the program's name: its arguments often hold tokens and local paths.
-    body = guard.receipt(Path(command[0]).name, reason)
+    return code if _finish(args, guard, Path(command[0]).name, reason, state) else code or 1
+
+
+def _wrap_http(args: argparse.Namespace, state: StateDB | None) -> int:
+    guard = _guard(args, state, None, *([args.bearer_env] if args.bearer_env else []))
+    try:
+        reason = http_mcp.serve(args.port, guard, args.target_url, args.bearer_env)
+    except OSError as exc:
+        log(f"could not listen on port {args.port}: {exc.strerror}")
+        return 1
+    return 0 if _finish(args, guard, urlsplit(args.target_url).hostname or "", reason, state) else 1
+
+
+def _finish(args: argparse.Namespace, guard: Guard, server: str, reason: str, state: StateDB | None) -> bool:
+    """Sign the receipt of an MCP session, sum it up in the log and save it."""
+    body = guard.receipt(server, reason)
     if state:
         body["shared"] = _shared(state)
     signed = receipt.sign(body, os.environ.get(receipt.KEY_ENV))
@@ -363,7 +438,7 @@ def _wrap(args: argparse.Namespace, command: list[str], state: StateDB | None) -
         f"${signed['spent_usd']:.2f}{cap} | {calls['forwarded']} calls, {calls['failed']} failed, {blocked} blocked"
         f" | {len(signed['loops'])} loops"
     )
-    return code if _save(signed, args.receipt_out) else code or 1
+    return _save(signed, args.receipt_out)
 
 
 def _save(signed: dict[str, Any], out: Path | None) -> bool:
@@ -386,7 +461,15 @@ def _gateway(args: argparse.Namespace, state: StateDB | None) -> int:
             return 2
         except (OSError, ValueError) as exc:
             log(f"could not fetch live prices, using the bundled ones: {exc}")
-    book = PriceBook(dict(args.price), records)
+    prices = dict(args.price)
+    for target in args.route_target:
+        if target.url and target.model not in prices and urlsplit(target.url).hostname in gateway.LOOPBACK:
+            prices[target.model] = (Decimal(0), Decimal(0))  # it runs on this machine, so there is no bill
+    book = PriceBook(prices, records)
+    for target in args.route_target:
+        if book.get(target.model) is None:
+            log(f"--route-target {target.tier}={target.model} needs --price {target.model}=IN,OUT")
+            return 2
     if records:
         log(f"live prices for {book.live} models from tokenprice")
     ledger = gateway.Ledger(
@@ -397,10 +480,12 @@ def _gateway(args: argparse.Namespace, state: StateDB | None) -> int:
             on_loop=args.on_loop,
             anthropic_upstream=args.anthropic_upstream,
             openai_upstream=args.openai_upstream,
+            google_upstream=args.google_upstream,
             keys=dict(args.upstream_key_env),
             secrets=_secret_guard(args, *(key for _, key in args.upstream_key_env)),
             reserve_output=args.reserve_output,
             state=state,
+            router=router.Router(book, args.route_policy, args.route_target) if args.route_policy else None,
         )
     )
     try:
@@ -418,6 +503,11 @@ def _gateway(args: argparse.Namespace, state: StateDB | None) -> int:
         f"${signed['spent_usd']:.4f}{cap} | {requests['forwarded']} requests, {blocked} refused"
         f" | {len(signed['loops'])} loops"
     )
+    if routing := signed["routing"]:
+        log(
+            f"routing: {routing['routed']} requests went to a cheaper model, about ${routing['saved_usd']:.4f} less "
+            f"for the same tokens | {routing['fell_back']} fell back, {routing['escalated']} moved up"
+        )
     return 0 if _save(signed, args.receipt_out) else 1
 
 
@@ -432,6 +522,8 @@ def _status(args: argparse.Namespace) -> int:
     used, budget = s["spent_usd"] + s["reserved_usd"], s["budget_usd"]
     print(f"${used:.4f}" + (" used, no budget set" if budget is None else f" of ${budget:g} used"))
     print(f"  spent ${s['spent_usd']:.4f}, on hold ${s['reserved_usd']:.4f}")
+    if s["routing"]["requests"]:
+        print(f"  routing saved about ${s['routing']['saved_usd']:.4f} on {s['routing']['requests']} requests")
     running = [f"{x['kind']} (pid {x['pid']})" for x in s["sessions"]]
     print(f"  running: {', '.join(running) or 'nothing'}")
     for title, rows in (("Models", s["models"]), ("MCP tools", s["tools"])):
@@ -533,24 +625,31 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.receipt_out and not args.receipt_out.parent.is_dir():
         parser.error(f"--receipt-out: {args.receipt_out.parent} is not a directory")
+    if args.subcommand == "gateway" and args.route_target and not args.route_policy:
+        parser.error("--route-target needs --route-policy")
     if args.subcommand == "wrap":
         if not command:
             parser.error("wrap needs a command after --, for example: reckon-proxy wrap -- my-mcp-server")
         if args.worktree_check != bool(args.verify_cmd and args.verify_cmd.strip()):
             parser.error("--worktree-check and --verify-cmd go together")
-        if args.semgrep_config and args.code_policy is False:
+    if args.subcommand in ("wrap", "wrap-http") and args.semgrep_config:
+        if args.code_policy is False:
             parser.error("--semgrep-config is part of --code-policy")
-        if args.semgrep_config and not shutil.which("semgrep"):
+        if not shutil.which("semgrep"):
             parser.error("--semgrep-config needs semgrep on your PATH: https://semgrep.dev/docs/getting-started")
     state = None
     if args.state_db:
         try:
-            state = StateDB(args.state_db, args.subcommand, args.budget_usd)
+            state = StateDB(
+                args.state_db, "wrap" if args.subcommand == "wrap-http" else args.subcommand, args.budget_usd
+            )
         except (LedgerError, OSError, sqlite3.Error) as exc:
             log(f"can't use the state database: {exc}")
             return 2
     try:
-        return _wrap(args, command, state) if args.subcommand == "wrap" else _gateway(args, state)
+        if args.subcommand == "wrap":
+            return _wrap(args, command, state)
+        return _wrap_http(args, state) if args.subcommand == "wrap-http" else _gateway(args, state)
     finally:
         if state:
             try:
