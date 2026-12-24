@@ -7,7 +7,7 @@
 <a href="https://github.com/SidScott1410/reckon-proxy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-257de0" alt="Apache 2.0"></a>
 </p>
 
-<p align="center"><a href="#install">Install</a> · <a href="#the-evidence">Evidence</a> · <a href="#how-it-compares">Comparison</a> · <a href="#limits">Limits</a> · <a href="#roadmap">Roadmap</a> · <a href="https://github.com/SidScott1410/reckon-proxy/blob/main/THESIS.md">Thesis</a> · <a href="https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md">How it works</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="#one-runtime-two-tiers">Two tiers</a> · <a href="#the-evidence">Evidence</a> · <a href="#how-it-compares">Comparison</a> · <a href="#limits">Limits</a> · <a href="#roadmap">Roadmap</a> · <a href="https://github.com/SidScott1410/reckon-proxy/blob/main/THESIS.md">Thesis</a> · <a href="https://github.com/SidScott1410/reckon-mcp/blob/main/papers/README.md">Papers</a> · <a href="https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md">How it works</a></p>
 
 **Your agent can ignore advice. It can't ignore a call that never goes through.**
 
@@ -33,6 +33,27 @@ Everything after `--` is the server you already run. The agent sees the same too
 | 🤫 **A credential ends up in a prompt or tool call** | `--block-secrets` refuses it before it's sent, and `--redact-secrets` masks it |
 | 🧨 **The agent writes `eval` or `shell=True`** | `--code-policy` parses the Python in each write and refuses the unsafe ones |
 | 🪙 **An expensive model does the small jobs** | `--route-policy` sends tasks that look small to a cheaper model, and goes back if it struggles |
+
+## One runtime, two tiers
+
+![Two-tier architecture. Tier 1, reckon-mcp, watches every tool call inside a Claude Code session and answers with a brief or a stop. Tier 2, reckon-proxy, stands between any agent and its MCP servers and model APIs, and refuses the calls that break a rule](https://raw.githubusercontent.com/SidScott1410/reckon-proxy/main/assets/two-tier.svg)
+
+An agent needs a signal it can use and a limit it can't argue with. [reckon-mcp](https://github.com/SidScott1410/reckon-mcp) is the signal. reckon-proxy is the limit. Each runs on its own, and they work together.
+
+| | **Tier 1: [reckon-mcp](https://github.com/SidScott1410/reckon-mcp)** | **Tier 2: reckon-proxy** |
+|---|---|---|
+| **Where it acts** | in the loop, inside a Claude Code session | on the wire, in front of any MCP client or model API |
+| **How it acts** | informs the agent, briefs it, delegates for it | refuses the call before it leaves |
+| **Cost** | **89.4% lower** on bounded work sent straight to cheaper models: $1.82 against $17.13, 30 of 30 solved by both | **$0.994 of a $1.00 cap** spent by 12 racing processes, never over in 20 races |
+| **Speed** | **8.1 turns against 15.0** with repo memory, and **51.5% lower cost** per solved task (30 sessions, one repo, p < 0.0001) | **0.05 ms** per atomic SQLite WAL charge, median of 2,000 |
+| **Safety** | **23 of 28** risky changes caught on a blind set, **0 of 28** false alarms | **125 of 125** rule-breaking calls refused, **0** reached the server |
+| **Runaways** | **3 of 3** testless runaway sessions ended by call-graph reachability, **0 of 99** others (offline replay) | identical failures warned about at the third and, with `--on-loop block`, refused at the fourth |
+| **Hardening** | **924** tests | **571** tests, **82,500** fuzz cases with 0 crashes, 69 of 69 deliberate regressions caught |
+| **Release** | v0.7.0, [`reckon-runtime`](https://pypi.org/project/reckon-runtime/) on PyPI | v0.5.0, [`reckon-proxy`](https://pypi.org/project/reckon-proxy/) on PyPI |
+
+[Conditions for tier 1](https://github.com/SidScott1410/reckon-mcp/blob/main/README.md#the-evidence) and [for tier 2](#the-evidence), which is measured on local mocks.
+
+**Two papers set out the case and the evidence.** [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md) names what it costs to supervise an agent and commits to five dated predictions. [The Meter and the Brake](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md) specifies both tiers, reports 442 live runs and every replay, and shows how to reproduce the numbers for $0.00.
 
 ## See it work
 
@@ -61,7 +82,7 @@ Everything after `--` is the server you already run. The agent sees the same too
 | [Malformed input](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#malformed-input) | **82,500 cases, 0 crashes, 0 budget holds left** | Fixed seed. Writing it found two bugs in v0.3.0, and one in `wrap-http` before its release |
 | [Deliberate regressions](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#deliberate-regressions) | **69 of 69 caught** by the 571 tests | Our own choice of what to break |
 
-One Apple M4, local mocks, no paid calls. The scripts and raw results are [in the repo](https://github.com/SidScott1410/reckon-proxy/tree/main/benchmarks). None of this shows that agents finish more work or spend less in real use, which we haven't measured.
+One Apple M4, local mocks, no paid calls. The scripts and raw results are [in the repo](https://github.com/SidScott1410/reckon-proxy/tree/main/benchmarks). These numbers establish enforcement: the cap holds and a refused call never leaves. What that does for finished work and total spend is the next milestone, in live sessions registered in advance.
 
 ## How it compares
 
@@ -157,7 +178,7 @@ Before it forwards a request, the gateway looks at how long the task is, how man
 reckon-proxy gateway --route-policy conservative --route-target easy=qwen3-coder,http://127.0.0.1:11434/v1
 ```
 
-If the cheaper model fails, loops or takes too long, the conversation goes back to the model you asked for and stays there. **Whether the cheaper model does the job as well is unmeasured**, so it's off unless you ask for it. [How it decides](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md#routing-to-a-cheaper-model).
+If the cheaper model fails, loops or takes too long, the conversation goes back to the model you asked for and stays there. It's opt-in: **the mechanism is tested, and the quality of the cheaper model's work is the next thing to measure**. [How it decides](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md#routing-to-a-cheaper-model).
 
 ### One budget for both
 
@@ -195,7 +216,7 @@ It compares cost, not quality, and most of its numbers come from data sheets. [H
 - **`wrap` sees one MCP server.** An agent's built-in shell and editor don't go through MCP. `gateway` sees their results, so it catches their loops, but it can't stop the command itself.
 - **A model's reply can pass the cap.** Its length isn't known in advance, so a request already accepted runs to the end and the next one is refused. `--reserve-output` closes that gap by holding the cost of the longest reply allowed.
 - **A dummy key isn't isolation.** Any program on this machine can use the gateway while it runs, and an agent running as the same user could still find the real key.
-- **Whether a warning helps is unmeasured.** A refusal is enforced. A loop warning is advice.
+- **A refusal is enforced. A loop warning is advice.** What a warning does to an agent's behavior through the proxy is part of the planned live trial.
 - **Tested with** mock servers and providers, the official MCP, `anthropic` and `openai` Python SDKs, headless Claude Code, and headless Codex CLI 0.180 through `gateway`. Cursor, Gemini CLI, and Codex CLI with `wrap`, are untested, and so is Google's real API.
 
 [Every limit, with the reasons](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md#limits).
@@ -217,6 +238,8 @@ It compares cost, not quality, and most of its numbers come from data sheets. [H
 
 | | |
 |---|---|
+| [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md) | position paper: the cost of supervising agents, and five predictions dated June 30, 2027 |
+| [The Meter and the Brake](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md) | the formal specification of both tiers, the protocols and every result |
 | [THESIS.md](https://github.com/SidScott1410/reckon-proxy/blob/main/THESIS.md) | why spend, security and loops have to be governed on the wire, and the open questions |
 | [How it works](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md) | every check, refusal code, client setup, metering, receipts and limits |
 | [Benchmarks](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md) | how each number was measured, what it leaves out, and how to rerun it |

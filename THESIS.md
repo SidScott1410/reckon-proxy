@@ -2,17 +2,21 @@
 
 *Research PM memo · Sidney Scott, Reckon Research · December 2026 · written for v0.3, updated for v0.5*
 
+*The full argument for both tiers is in [The Oversight Tax](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/01-the-oversight-tax-positioning.md), and the full evidence in [The Meter and the Brake](https://github.com/SidScott1410/reckon-mcp/blob/main/papers/02-reckon-methodology-and-results.md).*
+
 **In short.** There are two ways to keep an autonomous agent within bounds. You can tell it where it stands and trust it to correct itself, or you can stand between it and the world and refuse. They fix different failures. Advice helps an agent that is confused. Only refusal holds when the agent is wrong, hijacked, or one of twelve spending from the same wallet. The place to refuse is the transport, before the call goes out, because that is the one place every client has in common.
 
 - **It holds under contention.** Twelve processes raced for a $1.00 budget 20 times. Each race stopped at 142 calls and $0.994.
 - **It costs little.** A charge takes 0.05 ms. The gateway adds 7 ms to a 3.5 MB request, or 42 ms when it also scans for secrets.
-- **It's measured on mocks only.** Nothing here shows yet that agents finish more work or waste less money in real use.
+- **Enforcement is measured; outcomes come next.** These results are from local mocks. Whether agents finish more work or waste less money in real use is the next milestone, in live sessions registered in advance.
 
 ## Two failure modes
 
 [reckon-mcp](https://github.com/SidScott1410/reckon-mcp/blob/main/THESIS.md) argues that agents need *economic proprioception*: a running sense of what they have spent and whether it bought anything. That is a signal inside the context window. It works by persuasion, and its evidence shows both the value and the edge of that. Its circuit breaker halved the spread of session length on a planted loop and left the average alone. Opus ignored a cheaper worker in 10 of 10 tasks when it was only offered one, and used it in 14 of 15 once the instructions were firm.
 
 Fourteen of fifteen is an excellent result for advice. It is not a property you would accept from a spending limit.
+
+![Two-tier architecture: reckon-mcp informs the agent from inside the loop, and reckon-proxy refuses calls on the wire](assets/two-tier.svg)
 
 | | In context (`reckon-mcp`) | On the wire (`reckon-proxy`) |
 |---|---|---|
@@ -43,7 +47,7 @@ A tool that governs agents has to attach somewhere. The obvious place is the tra
 
 So reckon-proxy has two halves, one for each wire. `wrap` speaks JSON-RPC over stdio in front of an MCP server, and since v0.5.0 `wrap-http` does the same for remote ones. `gateway` speaks HTTP and SSE in front of the model APIs. Neither has code to integrate with a client; you change a command or a base URL. A few allowances exist where clients differ, such as how Codex CLI reports a failed command.
 
-What we've run is narrower than what the argument covers. Claude Code has gone through both halves, Codex CLI through the gateway, and the official Python SDKs through theirs, all against mocks. Cursor is untested.
+Coverage so far: Claude Code has gone through both halves, Codex CLI through the gateway, and the official Python SDKs through theirs, all against mocks. Cursor is untested.
 
 The transport has blind spots, and they are the transcript's strengths. `wrap` can't see a client's built-in shell. The gateway sees only what built-in tools return, after they run. And an agent that isn't pointed at the proxy isn't governed by it. For that last case the backstop is the provider's own spending limit, which should stay on.
 
@@ -61,13 +65,13 @@ Measured on one Apple M4 against local mocks. [Methods and raw results](docs/BEN
 
 In the benchmark, 125 calls that plainly broke one of five rules were all refused, and none reached the server. That shows a refusal holds. It doesn't show that every bad call is recognized.
 
-One result went against us. The 80,000-case fuzz test, run on v0.3.0's new ledger for the first time after release, crashed it: a malformed provider reply could overflow a balance and leave money on hold. The bugs are fixed in v0.3.1 and the test now passes. The lesson is general. **An enforcement point is a new thing that can fail**, and it has to be attacked harder than the agents it governs.
+The most useful result was a failure. The 80,000-case fuzz test, run on v0.3.0's new ledger for the first time after release, crashed it: a malformed provider reply could overflow a balance and leave money on hold. The bugs are fixed in v0.3.1 and the test now passes. The lesson is general. **An enforcement point is a new thing that can fail**, and it has to be attacked harder than the agents it governs.
 
 ## Open questions
 
 In priority order:
 
-1. **Does it help?** We know refusals hold. We don't know how agents behave after one: whether they stop and report, as the message asks, or burn tokens looking for a way around. This needs live sessions with and without the proxy, registered in advance.
+1. **Does it help?** Refusals hold. The open question is how agents behave after one: whether they stop and report, as the message asks, or burn tokens looking for a way around. This needs live sessions with and without the proxy, registered in advance.
 2. **False stops.** How often does a budget, loop or code rule refuse work the user wanted? The loop rule ignores timestamps and needs identical failures, but its threshold of three is a starting point and not a measured optimum.
 3. **Can a change be tried before it's allowed?** A static check sees what code says. Since v0.4.0, `--worktree-check` applies a proposed change in a throwaway `git worktree` and runs the project's own tests there. What's open is whether it helps: how often it stops a real mistake, and how often it refuses a step that only works together with the next one. It also isn't a sandbox: the code still runs as you.
 4. **Can the cheapest capable model be predicted?** The gateway sees the request before it's sent, so it can route it. Since v0.5.0, `--route-policy` does, with fixed rules on length, files, code, failures and words. The mechanism works: it moves small tasks, never to a dearer model, and goes back when the cheaper one fails. Whether the guess is any *good* is unmeasured. A wrong one costs twice, the failed attempt and the retry, and a quiet wrong answer costs more than either. Switching models mid-conversation also gives up the prompt cache. The simple baseline to beat is a cheap model first, with a check, and an expensive one on failure.
