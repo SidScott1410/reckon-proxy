@@ -28,11 +28,13 @@ from .ledger import SharedOverBudget, StateDB
 from .policy import Policy
 from .receipt import KEY_ENV, canonical
 from .secrets import SecretGuard
+from .worktree import Cancelled, WorktreeCheck
 
 # JSON-RPC leaves -32000 to -32099 to implementations
 SERVER_GONE, BUDGET, POLICY, LOOP = -32000, -32050, -32051, -32052
 
 EOF_GRACE_S = 5.0  # for the server to finish once the client hangs up
+ANSWER_WAIT_S = 30.0  # for the server to finish one change before the next is tried out
 TERM_GRACE_S = 1.5  # between SIGTERM and SIGKILL; MCP clients give a server about 2 s before killing it
 
 # Parts of an error that change on every run without making it a different error
@@ -90,6 +92,7 @@ class Config:
     policy: Policy = field(default_factory=Policy)
     secrets: SecretGuard | None = None
     state: StateDB | None = None  # a budget shared with other processes, in place of budget_usd
+    worktree: WorktreeCheck | None = None
 
 
 @dataclass
@@ -127,11 +130,13 @@ class Guard:
         self.config = config
         self._clock = clock
         self._lock = threading.Lock()  # the two directions run on separate threads
+        self._answered = threading.Condition(self._lock)
+        self._hurry = False
         self._pending: dict[Any, _Pending] = {}
         self._tools: dict[str, _Tool] = {}
         self._active: dict[tuple[str, str], _Streak] = {}
         self._loops: list[_Streak] = []  # streaks that reached max_repeats, for the receipt
-        self._blocked = {"budget": 0, "policy": 0, "loop": 0, "code": 0, "secret": 0}
+        self._blocked = {"budget": 0, "policy": 0, "loop": 0, "code": 0, "secret": 0, "verify": 0}
         self._redacted = 0
         self._spent = Decimal(0)
         self._repeat_cost = Decimal(0)
@@ -175,6 +180,12 @@ class Guard:
     ) -> tuple[bytes | None, bytes | None]:
         # Outside the lock, because semgrep can take a while and replies shouldn't have to wait for it.
         unsafe = self.config.policy.check_code(params.get("arguments")) if method == "tools/call" else None
+        broken = None
+        if method == "tools/call" and unsafe is None:
+            try:
+                broken = self._try_out(params.get("name"), params.get("arguments"))
+            except Cancelled:
+                return None, None
         with self._lock:
             if method == "resources/read":
                 if why := self.config.policy.check_paths({"uri": params.get("uri")}):
@@ -183,7 +194,43 @@ class Guard:
                     self._record("policy_block", method)
                     return None, self._reply(request_id, POLICY, f"blocked, {why}", reason="policy")
                 return line, None
-            return self._on_call(line, request_id, params, unsafe)
+            return self._on_call(line, request_id, params, unsafe, broken)
+
+    def _try_out(self, name: Any, args: Any) -> str | None:
+        """Why a change to a file fails the worktree check. Skips the work for a call that is refused anyway."""
+        worktree = self.config.worktree
+        if worktree is None or not isinstance(name, str) or not worktree.applies(name):
+            return None
+        with self._lock:
+            streak = self._active.get((name, digest(args or {})))
+            stopped = self.config.on_loop == "block" and streak and self._looping(streak)
+            if stopped and streak.last + self.config.loop_cooldown_s > self._clock():
+                return "the change was not tried out. Send it again."  # only seen if the wait ends right now
+        if self.config.policy.check(name, args):
+            return None
+        return worktree.check(name, args)
+
+    def is_change(self, line: bytes) -> tuple[bool, Any]:
+        """Whether this message needs the worktree check, which can take minutes, and its id."""
+        try:
+            msg = json.loads(line)
+            params = msg.get("params") if isinstance(msg, dict) else None
+            if not isinstance(params, dict) or self.config.worktree is None:
+                return False, None
+            name = params.get("name")
+            changes = msg.get("method") == "tools/call" and isinstance(name, str) and self.config.worktree.applies(name)
+            return changes, msg.get("id")
+        except (ValueError, RecursionError):
+            return False, None
+
+    def wait_for_answer(self, request_id: Any, timeout: float) -> None:
+        with self._answered:
+            self._answered.wait_for(lambda: self._hurry or request_id not in self._pending, timeout)
+
+    def stop_waiting(self) -> None:
+        with self._answered:
+            self._hurry = True
+            self._answered.notify_all()
 
     def _record(self, kind: str, name: str, **details: Any) -> None:
         """Tell the shared ledger. Only a charge has to succeed, so trouble here is reported and no more."""
@@ -204,7 +251,8 @@ class Guard:
         kinds = ", ".join(found)
         # A reply to the server's own request has nobody to refuse it to, so it is always masked.
         if guard.redact or "method" not in msg:
-            self._redacted += 1
+            with self._lock:
+                self._redacted += 1
             log(f"masked in {name}: {kinds}")
             self._record("secret_redacted", name, kinds=found)
             msg.clear()
@@ -229,7 +277,7 @@ class Guard:
         return None if request_id is None else _error(request_id, code, f"reckon-proxy: {message}", **data)
 
     def _on_call(
-        self, line: bytes, request_id: Any, params: dict[str, Any], unsafe: str | None
+        self, line: bytes, request_id: Any, params: dict[str, Any], unsafe: str | None, broken: str | None = None
     ) -> tuple[bytes | None, bytes | None]:
         name, args = params.get("name"), params.get("arguments")
         if not isinstance(name, str):
@@ -241,7 +289,7 @@ class Guard:
         def refuse(reason: str, code: int, message: str, record: bool = True, **data: Any) -> tuple[None, bytes | None]:
             self._blocked[reason] += 1
             self._tools.setdefault(name, _Tool()).blocked += 1
-            log(f"blocked {name}: {message}")
+            log(f"blocked {name}: {message.partition(' Output:')[0]}")
             if record:
                 self._record(f"{reason}_block", name)
             return None, self._reply(request_id, code, message, reason=reason, tool=name, **data)
@@ -265,6 +313,14 @@ class Guard:
                     retry_after_s=round(wait, 1),
                 )
             streak.last = now  # let one attempt through, in case the cause was fixed elsewhere
+
+        if broken:
+            # The same change refused for the same reason is a loop like any other.
+            streak = self._on_failure(_Pending(name, key, Decimal(0), now), error_digest_of(broken), now)
+            if self._looping(streak):
+                broken += "\n" + loop_warning(name, streak.failures)
+                self._record("loop_warning", name, identical_failures=streak.failures)
+            return refuse("verify", POLICY, f"blocked, {broken}")
 
         # Decided and written down in one step, so nothing else can spend the same dollar in between.
         try:
@@ -319,6 +375,7 @@ class Guard:
             return line
         with self._lock:
             call = self._pending.pop(msg["id"], None)
+            self._answered.notify_all()
             if call is None:
                 return line
             now = self._clock()
@@ -367,6 +424,7 @@ class Guard:
         with self._lock:
             ids = list(self._pending)
             self._pending.clear()
+            self._answered.notify_all()
         return [_error(i, SERVER_GONE, "reckon-proxy: the MCP server exited before answering") for i in ids]
 
     def receipt(self, server: str, exit_reason: str) -> dict[str, Any]:
@@ -448,6 +506,78 @@ def _stop_group(pgid: int) -> None:
                 return
 
 
+class _Changes:
+    """Changes to files, tried out one at a time so that everything else can go on meanwhile.
+
+    The next one waits until the server has answered the last, because it has to be tried on top of it.
+    """
+
+    def __init__(self, guard: Guard, handle: Callable[[bytes], bool]) -> None:
+        assert guard.config.worktree
+        self._guard, self._handle, self._check = guard, handle, guard.config.worktree
+        self._lock = threading.Lock()
+        self._queue: queue.SimpleQueue[tuple[bytes, Any] | None] = queue.SimpleQueue()
+        self._waiting: list[Any] = []
+        self._current: tuple[Any] | None = None  # the one being tried out
+        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread.start()
+
+    def take(self, line: bytes) -> bool:
+        """True if this message is dealt with here."""
+        is_change, request_id = self._guard.is_change(line)
+        if is_change:
+            with self._lock:
+                self._waiting.append(request_id)
+            self._queue.put((line, request_id))
+            return True
+        if b"notifications/cancelled" not in line:
+            return False
+        try:
+            msg = json.loads(line)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(msg, dict) or msg.get("method") != "notifications/cancelled":
+            return False
+        params = msg.get("params")
+        cancelled = params.get("requestId") if isinstance(params, dict) else None
+        with self._lock:
+            if cancelled is not None and cancelled in self._waiting:
+                self._waiting.remove(cancelled)
+                return True
+            if self._current == (cancelled,):
+                self._check.stop.set()
+                return True
+        return False  # the server has it by now
+
+    def _work(self) -> None:
+        while item := self._queue.get():
+            line, request_id = item
+            with self._lock:
+                if request_id not in self._waiting:
+                    continue  # cancelled
+                self._waiting.remove(request_id)
+                self._current = (request_id,)
+                self._check.stop = threading.Event()
+            try:
+                forwarded = self._handle(line)
+            except (OSError, ValueError):
+                return  # one side hung up
+            finally:
+                with self._lock:
+                    self._current = None
+            if forwarded and request_id is not None:
+                self._guard.wait_for_answer(request_id, ANSWER_WAIT_S)
+
+    def close(self) -> None:
+        """Give up on everything that hasn't been sent: the client is gone. Waits for the copy to be removed."""
+        with self._lock:
+            self._waiting.clear()
+            self._check.close()
+        self._guard.stop_waiting()
+        self._queue.put(None)
+        self._thread.join(3.0)
+
+
 def run(command: Sequence[str], guard: Guard) -> tuple[int, str]:
     """Proxy this process's stdin and stdout to `command` until one side ends. Returns (exit code, reason)."""
     events: queue.SimpleQueue[str | int] = queue.SimpleQueue()  # its put() is safe inside a signal handler
@@ -459,7 +589,7 @@ def run(command: Sequence[str], guard: Guard) -> tuple[int, str]:
         list(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True
     )
     assert child.stdin and child.stdout
-    write_lock = threading.Lock()
+    write_lock, server_lock = threading.Lock(), threading.Lock()
 
     def to_client(data: bytes) -> None:
         with write_lock:
@@ -467,20 +597,28 @@ def run(command: Sequence[str], guard: Guard) -> tuple[int, str]:
             while view:
                 view = view[os.write(1, view) :]
 
+    def handle(line: bytes) -> bool:
+        forward, reply = guard.on_client(line)
+        if forward:
+            with server_lock:
+                child.stdin.write(forward)
+                child.stdin.flush()
+        if reply:
+            to_client(reply)
+        return forward is not None
+
+    changes = _Changes(guard, handle) if guard.config.worktree else None
+
     def pump_in() -> None:
         try:
             for line in _lines(0):
-                if not line.strip():
-                    continue
-                forward, reply = guard.on_client(line)
-                if forward:
-                    child.stdin.write(forward)
-                    child.stdin.flush()
-                if reply:
-                    to_client(reply)
+                if line.strip() and not (changes and changes.take(line)):
+                    handle(line)
         except OSError:
             pass  # one side hung up; the finally block and the other threads report it
         finally:
+            if changes:
+                changes.close()
             try:
                 child.stdin.close()
             except OSError:
@@ -508,6 +646,8 @@ def run(command: Sequence[str], guard: Guard) -> tuple[int, str]:
         thread.start()
 
     reason = events.get()
+    if changes:
+        changes.close()
     exited = reason == "server_exited"
     if reason == "client_closed":
         try:

@@ -1,5 +1,5 @@
 """Command line: `wrap` proxies an MCP server, `gateway` proxies LLM APIs, `status` and `ui` show a budget they share,
-and `verify` checks a receipt."""
+`estimate` prices its traffic on GPUs, and `verify` checks a receipt."""
 
 from __future__ import annotations
 
@@ -15,12 +15,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import __version__, gateway, receipt, ui
+from . import __version__, gateway, placement, receipt, ui
 from .ledger import LedgerError, StateDB
 from .mcp_wrapper import Config, Guard, log, run
 from .policy import CodePolicy, Policy
 from .pricing import PriceBook, tokenprice_records
 from .secrets import SecretGuard
+from .worktree import TOOLS, WorktreeCheck, WorktreeError
 
 
 def _usd(text: str) -> Decimal:
@@ -75,6 +76,26 @@ def _count(text: str) -> int:
     if not text.isdecimal():
         raise argparse.ArgumentTypeError(f"expected a whole number of 0 or more, got '{text}'")
     return int(text)
+
+
+def _seconds(text: str) -> int:
+    if not _count(text):
+        raise argparse.ArgumentTypeError("expected 1 or more")
+    return int(text)
+
+
+def _positive(text: str) -> float:
+    value = _usd(text)
+    if not value or value > 10**9:
+        raise argparse.ArgumentTypeError(f"expected a number above 0, got '{text}'")
+    return float(value)
+
+
+def _gpu_price(text: str) -> tuple[str, float]:
+    name, _, usd = text.partition("=")
+    if name not in placement.GPUS:
+        raise argparse.ArgumentTypeError(f"expected GPU=USD, with one of: {', '.join(placement.GPUS)}")
+    return name, _positive(usd)
 
 
 def _regex(text: str) -> str:
@@ -168,7 +189,7 @@ def _parser() -> argparse.ArgumentParser:
     policy.add_argument(
         "--code-policy",
         action=argparse.BooleanOptionalAction,
-        help="refuse unsafe code in file writes (on by default with --allow-paths or --deny-patterns)",
+        help="refuse unsafe code in file writes (on by default with any other check on files)",
     )
     policy.add_argument(
         "--deny-patterns",
@@ -180,6 +201,32 @@ def _parser() -> argparse.ArgumentParser:
     )
     policy.add_argument(
         "--semgrep-config", type=_existing, metavar="PATH", help="also check file writes with semgrep and these rules"
+    )
+    trial = wrap.add_argument_group("worktree check")
+    trial.add_argument(
+        "--worktree-check",
+        action="store_true",
+        help="try each file change in a throwaway git worktree first, and refuse it if --verify-cmd then fails",
+    )
+    trial.add_argument("--verify-cmd", metavar="CMD", help="what has to pass, for example 'pytest -q'")
+    trial.add_argument(
+        "--verify-timeout", type=_seconds, default=120, metavar="SECONDS", help="refuse if it takes longer"
+    )
+    trial.add_argument(
+        "--worktree-tools",
+        type=_names,
+        action="extend",
+        default=[],
+        metavar="GLOBS",
+        help=f"the tools that change files (default: {','.join(TOOLS).replace('%', '%%')})",
+    )
+    trial.add_argument(
+        "--worktree-link",
+        type=_names,
+        action="extend",
+        default=[],
+        metavar="NAMES",
+        help="ignored files or folders to link into the copy, such as node_modules",
     )
     _shared_options(wrap)
     wrap.add_argument(
@@ -239,6 +286,20 @@ def _parser() -> argparse.ArgumentParser:
     page = sub.add_parser("ui", help="show a state database in a local web page, live")
     page.add_argument("--state-db", type=Path, metavar="PATH", required=True)
     page.add_argument("--port", type=_port, default=4811, help="port on 127.0.0.1 (default: 4811; 0 picks a free one)")
+
+    guess = sub.add_parser("estimate", help="compare what the APIs cost with renting GPUs for the same traffic")
+    guess.add_argument("--state-db", type=Path, metavar="PATH", required=True)
+    guess.add_argument(
+        "--model", choices=placement.MODELS, default="llama3-70b", help="the open model to run (default: llama3-70b)"
+    )
+    guess.add_argument(
+        "--gpu-price", type=_gpu_price, action="append", default=[], metavar="GPU=USD", help="price per hour"
+    )
+    guess.add_argument(
+        "--first-token-ms", type=_positive, default=10_000, metavar="MS", help="bound at p99 (default: 10000)"
+    )
+    guess.add_argument("--per-token-ms", type=_positive, default=50, metavar="MS", help="bound (default: 50)")
+    guess.add_argument("--json", action="store_true", help="print everything as JSON")
     return parser
 
 
@@ -258,8 +319,18 @@ def _shared(state: StateDB) -> dict[str, Any]:
 
 
 def _wrap(args: argparse.Namespace, command: list[str], state: StateDB | None) -> int:
+    worktree = None
+    if args.worktree_check:
+        try:
+            worktree = WorktreeCheck(
+                args.verify_cmd, args.verify_timeout, args.worktree_tools or TOOLS, args.worktree_link, log
+            )
+        except (WorktreeError, OSError) as exc:
+            log(f"--worktree-check needs a git repository with a commit: {exc}")
+            return 2
     code = None
-    if args.code_policy or args.code_policy is None and (args.allow_paths or args.deny_patterns or args.semgrep_config):
+    wanted = args.allow_paths or args.deny_patterns or args.semgrep_config or args.worktree_check
+    if args.code_policy or args.code_policy is None and wanted:
         code = CodePolicy(args.deny_patterns, str(args.semgrep_config) if args.semgrep_config else None)
     guard = Guard(
         Config(
@@ -272,6 +343,7 @@ def _wrap(args: argparse.Namespace, command: list[str], state: StateDB | None) -
             policy=Policy(args.deny_tools, args.allow_paths, args.path_args, code),
             secrets=_secret_guard(args),
             state=state,
+            worktree=worktree,
         )
     )
     try:
@@ -375,6 +447,44 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _estimate(args: argparse.Namespace) -> int:
+    traffic = StateDB(args.state_db, "status", create=False).traffic()
+    if not traffic.requests:
+        log("there are no model calls in this state database. They come from reckon-proxy gateway --state-db")
+        return 1
+    e = placement.compare(traffic, args.model, dict(args.gpu_price), args.first_token_ms, args.per_token_ms)
+    if args.json:
+        print(json.dumps(e, indent=2))
+        return 0
+    seen, api = e["traffic"], e["api"]
+    print(
+        f"{seen['requests']} model calls in {traffic.hours:.1f} h, on average {seen['prompt_tokens_mean']:,} tokens in "
+        f"and {seen['output_tokens_mean']:,} out"
+    )
+    print(f"APIs: ${api['usd']:.4f}, or ${api['usd_per_hour']:.2f} an hour")
+    print(f"\n{args.model + ' on':<16}{'GPUs':>8}{'$/hour':>10}{'busy':>8}{'1st token':>11}  breaks even at")
+    for r in e["gpus"]:
+        if not r["feasible"]:
+            print(f"  {r['gpu']:<14}{'no: ' + r['reason']}")
+            continue
+        times = r["break_even_times_traffic"]
+        even = "never" if times is None else "this traffic" if times <= 1 else f"{times:,.0f}x this traffic"
+        cards = f"{r['replicas']}x{r['devices']}" if r["devices"] > 1 else str(r["replicas"])
+        print(
+            f"  {r['gpu']:<14}{cards:>8}{r['usd_per_hour']:>10.2f}{r['utilization']:>8.0%}"
+            f"{r['p99_first_token_ms'] / 1000:>9.1f} s  {even}{'' if r['basis'] == 'measured' else ' *'}"
+        )
+    if any(r.get("basis") == "data sheet" for r in e["gpus"]):
+        print("\n* from data sheets: not checked on real hardware for this model, prompt length or number of GPUs")
+    print("\nThis compares cost and says nothing about quality: an open model isn't the one your calls went to.")
+    print("GPUs are paid for around the clock. Every prompt is computed in full, with no prompt cache.")
+    if traffic.hours < 1:
+        print("There is less than an hour of traffic, so it counts as a full one. Don't decide on this little.")
+    if traffic.left_out:
+        print(f"{traffic.left_out} calls are left out, because their token counts aren't known.")
+    return 0
+
+
 def _ui(args: argparse.Namespace) -> int:
     state = StateDB(args.state_db, "ui")
     try:
@@ -414,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.subcommand == "status":
             return _status(args)
+        if args.subcommand == "estimate":
+            return _estimate(args)
         if args.subcommand == "ui":
             return _ui(args)
     except (LedgerError, OSError, sqlite3.Error) as exc:
@@ -424,6 +536,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.subcommand == "wrap":
         if not command:
             parser.error("wrap needs a command after --, for example: reckon-proxy wrap -- my-mcp-server")
+        if args.worktree_check != bool(args.verify_cmd and args.verify_cmd.strip()):
+            parser.error("--worktree-check and --verify-cmd go together")
         if args.semgrep_config and args.code_policy is False:
             parser.error("--semgrep-config is part of --code-policy")
         if args.semgrep_config and not shutil.which("semgrep"):

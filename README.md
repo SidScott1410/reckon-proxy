@@ -19,7 +19,7 @@ uvx reckon-proxy wrap --budget-usd 2.00 --max-repeats 3 -- npx -y @modelcontextp
 
 Everything after `--` is the server you already run. The agent sees the same tools and gets the same replies, until a call would break a rule.
 
-![Benchmark card: 0.04 ms per atomic SQLite charge, 80,000 fuzz cases with no crash, 14 of 14 deliberate regressions caught, 0 runtime dependencies](https://raw.githubusercontent.com/SidScott1410/reckon-proxy/main/assets/benchmark-card.svg)
+![Benchmark card: 0.04 ms per atomic SQLite charge, 80,000 fuzz cases with no crash, 30 of 30 deliberate regressions caught, 0 runtime dependencies](https://raw.githubusercontent.com/SidScott1410/reckon-proxy/main/assets/benchmark-card.svg)
 
 ## The thesis
 
@@ -52,12 +52,13 @@ Everything after `--` is the server you already run. The agent sees the same too
 | What we tested | Result | Conditions |
 |---|---|---|
 | [Shared cap](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-race-for-one-dollar) | **142 calls, $0.994 of $1.00, never over** | 12 processes, $0.007 a call, 20 races |
-| [Cost of a charge](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-cost-of-a-charge) | **0.04 ms** median, 0.14 ms at p99 | 2,000 charges from one process, nobody else waiting |
-| [Gateway latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.3 ms** on 2 KB, **6 ms** on 3.5 MB. With `--block-secrets`, 0.4 ms and 32 ms | Added to a local mock that answers at once, median of 30 |
-| [`wrap` latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.02 ms** a call, 0.09 ms with the shared ledger, secret and code checks on | 500 small calls |
+| [Cost of a charge](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-cost-of-a-charge) | **0.04 ms** median, 0.08 ms at p99 | 2,000 charges from one process, nobody else waiting |
+| [Gateway latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.3 ms** on 2 KB, **6 ms** on 3.5 MB. With `--block-secrets`, 0.5 ms and 32 ms | Added to a local mock that answers at once, median of 30 |
+| [`wrap` latency](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#latency) | **0.02 ms** a call, 0.08 ms with the shared ledger, secret and code checks on | 500 small calls |
 | [Refusals](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#refusals) | **125 of 125 refused, 0 reached the server** | 25 for each of five rules |
+| [Worktree check](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#the-worktree-check) | **0.08 s** with 50 files, **0.33 s** with 2,000 | Added to the time your own command takes, median of 10 |
 | [Malformed input](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#malformed-input) | **80,000 cases, 0 crashes, 0 budget holds left** | Fixed seed. Its first run found two bugs in v0.3.0, fixed in v0.3.1 |
-| [Deliberate regressions](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#deliberate-regressions) | **14 of 14 caught** by the 279 tests | Our own choice of what to break |
+| [Deliberate regressions](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/BENCHMARKS.md#deliberate-regressions) | **30 of 30 caught** by the 394 tests | Our own choice of what to break |
 
 One Apple M4, local mocks, no paid calls. The scripts and raw results are [in the repo](https://github.com/SidScott1410/reckon-proxy/tree/main/benchmarks). None of this shows that agents finish more work or spend less in real use, which we haven't measured.
 
@@ -113,6 +114,14 @@ args = ["reckon-proxy", "wrap", "--budget-usd", "2", "--",
 
 Add `--block-secrets`, `--code-policy`, `--on-loop block`, `--deny-tools 'delete_*'` or `--allow-paths 'src/**'` as you need them. MCP has no field for price, so give tools one with `--cost web_search=0.01`. Without it each call counts as $0.01, a placeholder and not an estimate of your bill.
 
+To try each file change before it's made, give `wrap` a command that has to pass:
+
+```bash
+claude mcp add fs -- uvx reckon-proxy wrap --worktree-check --verify-cmd "pytest -q" -- npx -y @modelcontextprotocol/server-filesystem .
+```
+
+The change is applied in a throwaway git worktree and the command runs there. If that breaks something that worked before, the call is refused with the failing output, and your files stay as they were. [What it can't catch](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md#trying-a-change-first).
+
 ### In front of the model API
 
 ```bash
@@ -147,9 +156,18 @@ reckon-proxy status --state-db ~/.reckon.db
 reckon-proxy ui --state-db ~/.reckon.db
 ```
 
+What would the same traffic cost on rented GPUs?
+
+```bash
+reckon-proxy estimate --state-db ~/.reckon.db
+```
+
+It compares cost, not quality, and most of its numbers come from data sheets. [How it works](https://github.com/SidScott1410/reckon-proxy/blob/main/docs/HOW-IT-WORKS.md#the-same-traffic-on-gpus).
+
 ## Limits
 
 - **It's a guardrail, not a sandbox.** It checks what a call says, not what the server does with it. Code that sets out to hide its purpose will get past the code policy, and an encoded or split-up key has no shape to recognize.
+- **`--worktree-check` runs the agent's code as you**, before you've seen it. A worktree protects your files from a bad edit, not your machine from bad code.
 - **`wrap` sees one MCP server.** An agent's built-in shell and editor don't go through MCP. `gateway` sees their results, so it catches their loops, but it can't stop the command itself.
 - **A model's reply can pass the cap.** Its length isn't known in advance, so a request already accepted runs to the end and the next one is refused. `--reserve-output` closes that gap by holding the cost of the longest reply allowed.
 - **A dummy key isn't isolation.** Any program on this machine can use the gateway while it runs, and an agent running as the same user could still find the real key.
@@ -167,8 +185,8 @@ reckon-proxy ui --state-db ~/.reckon.db
 | **v0.2.1** | The Responses API, for Codex CLI | built |
 | **v0.3.0** | One budget for `wrap` and `gateway`, key vaulting, secret blocking, code policy, and a local page | built |
 | **v0.3.1** | Two fixes to the shared budget, and faster secret scanning | built |
-| **next** | Try proposed changes in a throwaway git worktree. Placement from [berth-placement](https://pypi.org/project/berth-placement/) | planned |
-| **v0.4.0** | A router that predicts how hard a task is and picks the cheapest model likely to finish it | research |
+| **v0.4.0** | File changes tried in a throwaway git worktree, and GPU costs from [berth-placement](https://pypi.org/project/berth-placement/)'s formulas | built |
+| **v0.5.0** | Gemini, and MCP over HTTP. A router that predicts how hard a task is and picks the cheapest model likely to finish it | planned |
 
 ## Go deeper
 

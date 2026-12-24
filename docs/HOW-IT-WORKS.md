@@ -77,6 +77,35 @@ Python is parsed, so `from os import system as s` is caught, and `eval(` in a co
 
 `--deny-patterns REGEX` adds rules of your own. `--semgrep-config PATH` also runs [semgrep](https://semgrep.dev) on each write, if you have it installed. If semgrep fails, the write is refused.
 
+### Trying a change first
+
+```bash
+reckon-proxy wrap --worktree-check --verify-cmd "pytest -q" -- npx -y @modelcontextprotocol/server-filesystem .
+```
+
+When a tool call would change a file, the proxy makes a temporary git worktree, copies in your uncommitted and untracked files, applies the change there and runs the command. The worktree is removed afterwards, whatever happens.
+
+| The command | Then |
+|---|---|
+| passes | the call goes to the server |
+| fails, but passes without the change | refused with `-32051` and the end of the output |
+| fails without the change too | the call goes through, and the log says so. Otherwise a broken project could never be repaired |
+| takes longer than `--verify-timeout` (120 s), or can't be started | refused |
+
+It applies to tools whose names match `write_file`, `edit_file`, `create_file`, `apply_patch`, `str_replace*` or `multi_edit`, with or without a prefix. Change that with `--worktree-tools`. It understands whole files, text replacements, insertions, unified diffs and Codex patches. **A matching call it can't work out is refused**, and so is a write into `.git`. The code policy is on as well, and runs first.
+
+Changes are tried one at a time, each on top of the last. Other calls go on meanwhile. If the client cancels or disconnects, the change isn't made.
+
+Ignored files aren't in the copy. If the command needs some, link them with `--worktree-link node_modules,.venv`. They're the real ones, so a test that writes there writes to your files. For Python, the copy comes first on `PYTHONPATH`, because an editable install would otherwise test your real files.
+
+What it doesn't do:
+
+- **It isn't a sandbox.** The command runs the agent's code as you, with your network and your environment, before you've looked at it.
+- **It only sees tools that change files.** Deleting, moving and shell commands aren't tried out, and neither is an agent's built-in editor.
+- **It refuses a step that only works together with the next.** The message asks the agent to send such edits together, which needs a tool that takes several.
+- **It knows what your command knows.** Without a test for it, a mistake goes through.
+- **Your own edits can get in between.** If you save a file while a change is being tried, the result is about the files as they were.
+
 ## `gateway`: model calls
 
 `wrap` sees tool calls. `gateway` sees the model calls themselves, so it can count real tokens and real dollars.
@@ -147,12 +176,31 @@ reckon-proxy ui --state-db ~/.reckon.db
 
 This opens a page at `http://127.0.0.1:4811` with the budget, a live list of calls and blocks, the cost of each model and tool, and a button that exports a receipt. It only reads, loads nothing from the internet, and answers only this machine.
 
+### The same traffic on GPUs
+
+```bash
+reckon-proxy estimate --state-db ~/.reckon.db --model llama3-70b --gpu-price h100-sxm=2.50
+```
+
+This takes the model calls in the file and works out what it would cost to serve them yourself on an MI300X, H100, A100 or L40S: how many GPUs, what they cost an hour, and how much more traffic it would take to match what the APIs charge.
+
+The formulas are those of [berth-placement](https://github.com/ReckonResearch/berth) 0.8.0, and the tests compare 64 cases with its own output. The time for a token is the slower of the arithmetic and reading memory. Requests then queue for free slots (M/M/c), and the fleet grows until the first token arrives within `--first-token-ms` at p99 and later ones within `--per-token-ms`.
+
+Read it as a first guess:
+
+- **It compares cost, not quality.** Llama 3 70B isn't the model your calls went to.
+- **Most rows come from data sheets**, marked `*`. berth has measured Llama 3 8B on all five GPUs and Qwen3 30B on the A100, each on one GPU with prompts up to about 7,700 tokens.
+- **The GPUs are sized for the busiest hour and paid for around the clock.** Traffic of less than an hour counts as one hour.
+- **There's no prompt cache.** Coding agents resend a long conversation each time, so a server with a cache would need fewer GPUs.
+- **The prices are typical on-demand ones.** Give your own with `--gpu-price`. The time to run it all isn't included.
+- **Calls without token counts are left out**, and the output says how many. `wrap` calls have none and never count.
+
 ## Refusals
 
 | Code | Reason |
 |---|---|
 | `-32050` | over budget |
-| `-32051` | denied by policy, unsafe code, or a credential |
+| `-32051` | denied by policy, unsafe code, a credential, or a change that failed `--verify-cmd` |
 | `-32052` | blocked as a loop |
 | `-32000` | the server exited before answering |
 

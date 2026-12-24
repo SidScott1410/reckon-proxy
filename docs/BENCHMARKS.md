@@ -20,7 +20,7 @@ python benchmarks/visuals.py
 
 Each of the first three takes about a minute or less and writes a file in [`benchmarks/results`](../benchmarks/results/). The last one redraws the images from those files, so the pictures can't drift from the data.
 
-The published run: Apple M4, macOS, Python 3.13.18, SQLite 3.54.1, on 2026-12-23. It measured the code released as v0.3.1, which is v0.3.0 plus [three changes the benchmarks led to](#what-the-benchmarks-changed). The result files say 0.3.0 because the run came just before the version number changed.
+The published run: Apple M4, macOS, Python 3.13.18, SQLite 3.54.1, on 2026-12-23. It measured v0.4.0.
 
 ## The race for one dollar
 
@@ -32,7 +32,7 @@ Twelve processes open the same `--state-db` file with a $1.00 cap. Each keeps ch
 | Calls accepted, in every race | 142 |
 | Highest total | $0.994 |
 | Races over the cap | 0 |
-| Fewest processes that got a call in | 10 of 12 |
+| Fewest processes that got a call in | 11 of 12 |
 
 The pause is there to make the race real. Without it, one or two processes spend the whole dollar in a few milliseconds before the others get a turn.
 
@@ -40,7 +40,7 @@ The balance is read and charged inside one `BEGIN IMMEDIATE` transaction, so no 
 
 ## The cost of a charge
 
-2,000 charges in a row from one process: **0.04 ms median, 0.14 ms at p99**. Nobody else was competing for the lock, so this is the cost of the transaction and not of waiting. A process that has to wait does so for up to 5 seconds, and then the call is refused.
+2,000 charges in a row from one process: **0.04 ms median, 0.08 ms at p99**. Nobody else was competing for the lock, so this is the cost of the transaction and not of waiting. A process that has to wait does so for up to 5 seconds, and then the call is refused.
 
 The file is in WAL mode with `synchronous=FULL`. That survives a killed process, which is tested with `kill -9`. On macOS a plain `fsync` doesn't force the disk's own cache, so a power cut could lose the last few charges.
 
@@ -52,14 +52,25 @@ The time added to a request, compared with sending the same request straight to 
 |---|---|---|
 | Default | 0.3 ms | 6 ms |
 | With `--state-db` | 0.4 ms | 6 ms |
-| With `--state-db` and `--block-secrets` | 0.4 ms | 32 ms |
+| With `--state-db` and `--block-secrets` | 0.5 ms | 32 ms |
 
 The large one is a long coding conversation full of source code. `--block-secrets` reads all of it on every request, which is why it costs more. The mock answers at once, so these are not end-to-end times: a real model call takes seconds.
 
 | `wrap`, 500 small calls | Added |
 |---|---|
 | Default | 0.02 ms |
-| With `--state-db`, `--block-secrets` and `--code-policy` | 0.09 ms |
+| With `--state-db`, `--block-secrets` and `--code-policy` | 0.08 ms |
+
+## The worktree check
+
+What `--worktree-check` adds to the time `--verify-cmd` takes, measured with a command that does nothing. Median of 10.
+
+| Files in the repository | Added |
+|---|---|
+| 50 | 0.08 s |
+| 2,000 | 0.33 s |
+
+The files were small, about 1 KB each. A change that fails takes twice as long and runs your command twice, because it's compared with a run without the change.
 
 ## Refusals
 
@@ -92,11 +103,11 @@ The HTTP part is smaller because each case opens a connection to the provider, a
 
 ## Deliberate regressions
 
-[`regressions.py`](../benchmarks/regressions.py) copies the code, breaks one thing, and runs the tests that should notice. It does that 14 times: 4 in the ledger, 2 in the gateway's key and host checks, 3 in secret blocking, 3 in the code policy and 2 in the local page. All 14 were caught.
+[`regressions.py`](../benchmarks/regressions.py) copies the code, breaks one thing, and runs the tests that should notice. It does that 30 times: 4 in the ledger, 2 in the gateway's key and host checks, 3 in secret blocking, 3 in the code policy, 2 in the local page, 12 in the worktree check and 4 in the GPU estimate. All 30 were caught.
 
-We chose the 14, so this isn't mutation coverage. When we first ran them, on v0.3.0 before its release, the tests caught 12. The two that got away led to two new tests.
+We chose the 30, so this isn't mutation coverage. The first 14 were caught 12 times when we first ran them, before v0.3.0, and the two that got away led to two new tests. Of the 16 added for v0.4.0, 14 were caught at first. One needed a sharper test, and one was noticed by the tests but not by the script, which didn't count an error during cleanup.
 
-The full suite is 279 tests. CI runs it on Linux with Python 3.11 to 3.14 and on macOS with 3.13.
+The full suite is 394 tests. CI runs it on Linux with Python 3.11 to 3.14 and on macOS with 3.13.
 
 ## What the benchmarks changed
 

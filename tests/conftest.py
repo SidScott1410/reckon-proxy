@@ -19,10 +19,10 @@ MOCK = [sys.executable, str(Path(__file__).with_name("mock_server.py"))]
 class Client:
     """The MCP client's side of the pipe, talking to a real `reckon-proxy wrap` process."""
 
-    def __init__(self, *options, server_args=(), command=None):
+    def __init__(self, *options, server_args=(), command=None, cwd=None):
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "reckon_proxy.cli", "wrap", *options, "--", *(command or MOCK), *server_args],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
         )
         self._lines: queue.Queue[bytes] = queue.Queue()
         self.stderr = b""

@@ -15,12 +15,15 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Any
+
+from .placement import Traffic
 
 BUSY_TIMEOUT_MS = 5000
 _APP_ID, _VERSION = 0x52504C31, 1  # "RPL1", so that another program's database is never written to
@@ -356,6 +359,30 @@ class StateDB:
             "sessions": running,
             "last_event": last,
         }
+
+    def traffic(self) -> Traffic:
+        """The model calls so far. Attempts and hidden steps of a request count towards its tokens and its cost."""
+        with self._read() as db:
+            rows = db.execute(
+                "SELECT at, kind, amount, details FROM events WHERE kind IN ('model_call', 'model_step', 'recovered')"
+                " AND source = 'gateway' ORDER BY id"
+            ).fetchall()
+        requests = prompt = output = units = left_out = 0
+        times, by_hour = [], Counter[int]()
+        for at, kind, amount, details in rows:
+            tokens = json.loads(details)
+            if not tokens.get("input_tokens") and not tokens.get("output_tokens"):
+                left_out += kind != "model_step"
+                continue
+            prompt, output = prompt + tokens["input_tokens"], output + tokens["output_tokens"]
+            units += amount
+            if kind == "model_call":
+                requests += 1
+                times.append(at)
+                by_hour[int(at // 3600)] += 1
+        hours = (max(times) - min(times)) / 3600 if times else 0.0
+        busiest = max(by_hour.values(), default=0)
+        return Traffic(requests, prompt, output, float(_usd(units)), hours, busiest, left_out)
 
     def events(self, after: int = 0, limit: int = 200) -> list[dict[str, Any]]:
         """Events with a higher number than `after`, oldest first. A negative `after` means the latest ones."""

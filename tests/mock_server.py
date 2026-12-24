@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 if "--ignore-sigterm" in sys.argv:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -24,6 +25,10 @@ def call(name: str, args: dict) -> dict:
     if name == "fail":
         # the duration changes on every call, as it does in real test output
         return text(f"AssertionError: {args.get('why', 'boom')} in 0.{len(seen)}s", isError=True)
+    if name == "write_file":
+        time.sleep(0.2)  # long enough for a careless proxy to look at the old file
+        with open(args["path"], "w") as f:
+            f.write(args["content"])
     if name == "rpc_fail":
         return {"error": {"code": -32603, "message": "backend down"}}
     if name == "spawn":

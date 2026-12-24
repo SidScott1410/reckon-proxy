@@ -1,4 +1,4 @@
-"""Break the code in 14 ways, one at a time in a copy, and check that the tests notice each one.
+"""Break the code in 30 ways, one at a time in a copy, and check that the tests notice each one.
 
     python benchmarks/regressions.py      # under a minute; writes benchmarks/results/regressions.json
 """
@@ -37,6 +37,27 @@ REGRESSIONS = [
     ("A failed semgrep run counts as a pass", "policy", "if done.returncode:", "if False:", "code_policy"),
     ("A diff is blamed for lines it doesn't add", "policy", "if any(f.first <= n <= f.last for n in added)",
      "if True", "code_policy"),
+    ("A change is never tried out", "mcp_wrapper", "return worktree.check(name, args)", "return None", "worktree"),
+    ("A repository that already fails blocks every change", "worktree", "if before != 0:", "if False:", "worktree"),
+    ("Uncommitted work is missing from the copy", "worktree", "self._copy_uncommitted(tree)", "pass", "worktree"),
+    ("The tests import the real files", "worktree", '"PYTHONPATH": path, ', "", "worktree"),
+    ("The copy isn't removed", "worktree", "            self._remove(folder, tree)", "            pass", "worktree"),
+    ("A change is written through a link", "worktree", ".is_relative_to(tree):", ".is_absolute() is False:",
+     "worktree"),
+    ("An edit it can't read is skipped", "worktree", "                if not found:", "                if False:",
+     "worktree"),
+    ("Writes to .git are allowed", "worktree", 'if ".git" in', 'if ".gitx" in', "worktree"),
+    ("A missing command counts as already failing", "worktree", "if code in (126, 127):", "if False:", "worktree"),
+    ("The next change doesn't wait for the last", "mcp_wrapper", "if forwarded and request_id is not None:",
+     "if False:", "worktree"),
+    ("A cancelled change is still made", "mcp_wrapper", "self._check.stop.set()", "pass", "worktree"),
+    ("The repository's hooks run", "worktree", '"-c", "core.hooksPath=/dev/null", ', "", "worktree"),
+    ("A fleet is sized for the average hour", "placement", "max(self.busiest_hour, ", "max(0, ",
+     "placement"),
+    ("Tensor parallelism is free", "placement", "devices * 0.85 ** math.log2(devices)", "devices", "placement"),
+    ("The queue is ignored", "placement", "p99_wait_s(slots, service_s, work.rps) * 1e3 + first", "first",
+     "placement"),
+    ("Calls without token counts are included", "ledger", "left_out += kind", "requests += kind", "placement"),
     ("The local page doesn't check Host or Origin", "ui", "if not is_local(self.headers):", "if False:", "ui"),
     ("The event stream doesn't resume", "ui", 'self.headers.get("Last-Event-ID") or ', "", "ui"),
 ]  # fmt: skip
@@ -54,12 +75,13 @@ def run(regression, folder):
         [sys.executable, "-m", "pytest", "-qx", "-p", "no:cacheprovider", "--tb=no", f"tests/test_{tests}.py"],
         cwd=copy, env={**os.environ, "PYTHONPATH": str(copy / "src")}, capture_output=True, text=True, timeout=120,
     )  # fmt: skip
-    failed = [line.split(" - ")[0].split("::")[1] for line in done.stdout.splitlines() if line.startswith("FAILED")]
+    lines = [line for line in done.stdout.splitlines() if line.startswith(("FAILED", "ERROR")) and "::" in line]
+    failed = [line.split(" - ")[0].split("::")[1] for line in lines]
     return {"regression": title, "caught": done.returncode == 1 and bool(failed), "caught_by": failed[:1]}
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(6) as pool:
         rows = list(pool.map(lambda r: run(r, folder), REGRESSIONS))
     results = {"injected": len(rows), "caught": sum(r["caught"] for r in rows), "regressions": rows}
     (ROOT / "benchmarks/results/regressions.json").write_text(json.dumps(results, indent=1) + "\n")

@@ -6,6 +6,7 @@
 import http.client
 import json
 import multiprocessing
+import os
 import platform
 import random
 import sqlite3
@@ -25,6 +26,7 @@ from mock_upstream import Upstream  # noqa: E402
 
 from reckon_proxy import __version__  # noqa: E402
 from reckon_proxy.ledger import SharedOverBudget, StateDB  # noqa: E402
+from reckon_proxy.worktree import WorktreeCheck  # noqa: E402
 
 PROCESSES, PRICE, CAP, RACES, PAUSE_S = 12, D("0.007"), D(1), 20, 0.004
 CHARGES, REPEATS, REFUSALS = 2000, 30, 25
@@ -178,6 +180,31 @@ def measure_wrap(tmp):
     return out
 
 
+def measure_worktree(tmp):
+    """The check without the time that --verify-cmd itself takes, in a small repository and a larger one."""
+    out, here = {}, Path.cwd()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for files in (50, 2000):
+        repo = tmp / f"repo{files}"
+        for n in range(files):
+            path = repo / f"d{n % 40}" / f"f{n}.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"x = {n}\n" * 100)
+        for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "start"]):
+            subprocess.run([*git, "-C", str(repo), *command], check=True)
+        os.chdir(repo)
+        try:
+            check, times = WorktreeCheck("true"), []
+            for _ in range(10):
+                began = time.perf_counter()
+                assert check.check("write_file", {"path": "new.py", "content": "x = 1\n"}) is None
+                times.append((time.perf_counter() - began) * 1000)
+        finally:
+            os.chdir(here)
+        out[str(files)] = statistics.median(times)
+    return {"repeats": 10, "median_ms_by_files": out}
+
+
 def measure_refusals(tmp):
     """Send calls that break each rule to real processes, and ask the servers behind them what arrived."""
     token = "gh" + "p_" + "a1B2" * 9  # not a real one
@@ -214,6 +241,7 @@ if __name__ == "__main__":
             "gateway": measure_gateway(tmp),
             "wrap": measure_wrap(tmp),
             "refusals": measure_refusals(tmp),
+            "worktree": measure_worktree(tmp),
         }  # fmt: skip
     (ROOT / "benchmarks/results/measure.json").write_text(json.dumps(results, indent=1) + "\n")
     results["race"].pop("plotted_race")

@@ -1,6 +1,6 @@
 {
- "injected": 14,
- "caught": 14,
+ "injected": 30,
+ "caught": 30,
  "regressions": [
   {
    "regression": "The balance is read without the write lock",
@@ -84,6 +84,118 @@
    "caught": true,
    "caught_by": [
     "test_diffs_are_read_line_by_line"
+   ]
+  },
+  {
+   "regression": "A change is never tried out",
+   "caught": true,
+   "caught_by": [
+    "test_a_breaking_write_is_refused_and_a_good_one_goes_through"
+   ]
+  },
+  {
+   "regression": "A repository that already fails blocks every change",
+   "caught": true,
+   "caught_by": [
+    "test_a_repository_that_already_fails_blames_nobody"
+   ]
+  },
+  {
+   "regression": "Uncommitted work is missing from the copy",
+   "caught": true,
+   "caught_by": [
+    "test_the_next_change_is_tried_on_top_of_the_last"
+   ]
+  },
+  {
+   "regression": "The tests import the real files",
+   "caught": true,
+   "caught_by": [
+    "test_an_editable_install_does_not_hide_the_change"
+   ]
+  },
+  {
+   "regression": "The copy isn't removed",
+   "caught": true,
+   "caught_by": [
+    "test_a_breaking_write_is_refused_and_a_good_one_goes_through"
+   ]
+  },
+  {
+   "regression": "A change is written through a link",
+   "caught": true,
+   "caught_by": [
+    "test_a_breaking_write_is_refused_and_a_good_one_goes_through"
+   ]
+  },
+  {
+   "regression": "An edit it can't read is skipped",
+   "caught": true,
+   "caught_by": [
+    "test_what_cannot_be_tried_out_is_refused[{'path': 'calc.py', 'edits': [{'oldText': 'a + b', 'newText': 'b + a'}, {'somehow': 'else'}]}]"
+   ]
+  },
+  {
+   "regression": "Writes to .git are allowed",
+   "caught": true,
+   "caught_by": [
+    "test_gits_own_files_are_off_limits[.git/hooks/pre-commit]"
+   ]
+  },
+  {
+   "regression": "A missing command counts as already failing",
+   "caught": true,
+   "caught_by": [
+    "test_commands_that_hang_or_do_not_exist"
+   ]
+  },
+  {
+   "regression": "The next change doesn't wait for the last",
+   "caught": true,
+   "caught_by": [
+    "test_the_next_change_is_tried_on_top_of_the_last"
+   ]
+  },
+  {
+   "regression": "A cancelled change is still made",
+   "caught": true,
+   "caught_by": [
+    "test_other_calls_go_on_and_a_cancelled_change_is_never_made"
+   ]
+  },
+  {
+   "regression": "The repository's hooks run",
+   "caught": true,
+   "caught_by": [
+    "test_hooks_and_keys_stay_out"
+   ]
+  },
+  {
+   "regression": "A fleet is sized for the average hour",
+   "caught": true,
+   "caught_by": [
+    "test_the_fleet_is_sized_for_the_busiest_hour"
+   ]
+  },
+  {
+   "regression": "Tensor parallelism is free",
+   "caught": true,
+   "caught_by": [
+    "test_the_same_numbers_as_berth[mi300x-deepseek-v3-6000-400-4-0.2-None]"
+   ]
+  },
+  {
+   "regression": "The queue is ignored",
+   "caught": true,
+   "caught_by": [
+    "test_the_same_numbers_as_berth[l40s-llama3-70b-6000-400-4-3.0-2000]"
+   ]
+  },
+  {
+   "regression": "Calls without token counts are included",
+   "caught": true,
+   "caught_by": [
+    "test_traffic_comes_from_model_calls_with_known_tokens"
    ]
   },
   {
