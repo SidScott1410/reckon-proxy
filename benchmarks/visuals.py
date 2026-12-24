@@ -20,6 +20,7 @@ MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace"
 
 NAME = "reckon-proxy"
 TITLE = "Transport-Level Economic Control Plane for AI Agents"
+RECKON_MCP = ("v0.7.0", "924")  # its own repo's version and test count, for the diagram of both tools
 TAGLINE = "Enforce hard budgets. Break tool loops. Vault API keys. Block leaked secrets."
 
 
@@ -174,6 +175,58 @@ def architecture():
     return svg(1200, 746, label, *parts)
 
 
+def two_tier(tiers):
+    """Both reckon tools as one system. `tiers` is the (version, tests) pair of reckon-mcp, then of reckon-proxy."""
+
+    def arrow(x, y1, y2, label):
+        return line(x, y1, x, y2, ACCENT, 2, 'marker-end="url(#a)"') + text(x + 14, (y1 + y2) / 2 + 5, label, 16, QUIET)
+
+    def tier(x, title, summary, build, cards):
+        out = [rect(x, 160, 530, 346), text(x + 24, 196, title, 22, weight=700), text(x + 24, 224, summary, 16, QUIET),
+               text(x + 506, 196, f"{build[0]} · {build[1]} tests", 15, QUIET, anchor="end")]  # fmt: skip
+        for i, (name, detail) in enumerate(cards):
+            left, top = x + 24 + 246 * (i % 2), 242 + 82 * (i // 2)
+            out += [rect(left, top, 236, 70, INNER, LINE, 10), text(left + 14, top + 29, name, 18, weight=600),
+                    text(left + 14, top + 52, detail, 15, QUIET)]  # fmt: skip
+        return out
+
+    def target(x, title, detail):
+        return [rect(x, 560, 530, 72), text(x + 265, 591, title, 18, weight=600, anchor="middle"),
+                text(x + 265, 615, detail, 15, QUIET, anchor="middle")]  # fmt: skip
+
+    parts = [
+        text(40, 46, "One runtime, two tiers: a signal the agent can use, and a limit it can't argue with", 24,
+             weight=700),
+        rect(40, 68, 1120, 48, ACCENT, None, 10),
+        text(600, 99, "Autonomous agent", 20, "#ffffff", 700, "middle"),
+        arrow(200, 120, 156, "every tool call"), arrow(400, 156, 120, "brief, or stop"),
+        arrow(770, 120, 156, "tool and model calls"), arrow(1030, 156, 120, "refusal"),
+        *tier(40, "Tier 1: reckon-mcp", "In the loop of Claude Code. Works by informing the model.", tiers[0], [
+            ("Outcome ledger", "useful work or loop waste"), ("Circuit breaker", "third identical failure"),
+            ("Repo memory", "past traps become rules"), ("Verified delegation", "checked by your command"),
+            ("Security gate", "path, pattern, AST layers"), ("Reachability gate", "is the new code used?"),
+        ]),
+        *tier(630, "Tier 2: reckon-proxy", "On the wire. Holds without the model's cooperation.", tiers[1], [
+            ("Atomic budget", "hold, send, then settle"), ("Loop refusal", "identical failures stop"),
+            ("Credential vault", "the agent holds a dummy"), ("Secret and AST checks", "before a call is sent"),
+            ("Worktree check", "tried in a throwaway copy"), ("Routing", "never to a dearer model"),
+        ]),
+        arrow(305, 510, 556, "bounded tasks"), arrow(895, 510, 556, "allowed calls only"),
+        *target(40, "Haiku or Sonnet worker", "turn, cost and time caps"),
+        *target(630, "MCP servers and model APIs", "Anthropic, OpenAI, Gemini"),
+        text(40, 666, "Each tier runs on its own, and they work together. Tier 1 reads session transcripts; "
+             "tier 2 keeps a SQLite ledger.", 16, QUIET),
+    ]  # fmt: skip
+    label = (
+        "Two-tier architecture. Tier 1, reckon-mcp, watches every tool call from inside the session and answers with a "
+        "brief or a stop: outcome ledger, circuit breaker, repo memory, verified delegation, security gate, "
+        "reachability gate. Tier 2, reckon-proxy, stands between the agent and its MCP servers and model APIs and "
+        "refuses calls that break a rule: atomic budget, loop refusal, credential vault, secret and AST checks, "
+        "worktree check, routing."
+    )
+    return svg(1200, 690, label, *parts)
+
+
 def evidence(measured):
     race, points = measured["race"], measured["race"]["plotted_race"]
     span = points[-1][0] * 1.02
@@ -289,6 +342,7 @@ if __name__ == "__main__":
     (ASSETS / "hero.svg").write_text(hero())
     (ASSETS / "benchmark-card.svg").write_text(benchmark_card(cards, "v" + measured["version"].rsplit(".", 1)[0]))
     (ASSETS / "architecture.svg").write_text(architecture())
+    (ASSETS / "two-tier.svg").write_text(two_tier([RECKON_MCP, ("v" + measured["version"], str(tests))]))
     (ASSETS / "evidence.svg").write_text(evidence(measured))
     if chrome():
         render(social(cards), 1280, 640, ASSETS / "social-preview.png")
