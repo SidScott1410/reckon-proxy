@@ -1,0 +1,104 @@
+{
+ "injected": 14,
+ "caught": 14,
+ "regressions": [
+  {
+   "regression": "The balance is read without the write lock",
+   "caught": true,
+   "caught_by": [
+    "test_wrap_and_gateway_never_overshoot_together"
+   ]
+  },
+  {
+   "regression": "The cap ignores money on hold",
+   "caught": true,
+   "caught_by": [
+    "test_a_tool_call_cannot_spend_what_a_model_call_has_on_hold"
+   ]
+  },
+  {
+   "regression": "A dead process's hold isn't counted",
+   "caught": true,
+   "caught_by": [
+    "test_kill_9_in_the_middle_of_a_reply_still_counts[claude-opus-5-6-/v1/messages-0.035]"
+   ]
+  },
+  {
+   "regression": "A stream's cost so far isn't shared",
+   "caught": true,
+   "caught_by": [
+    "test_kill_9_in_the_middle_of_a_reply_still_counts[claude-opus-5-6-/v1/messages-0.035]"
+   ]
+  },
+  {
+   "regression": "The dummy key is sent along with the real one",
+   "caught": true,
+   "caught_by": [
+    "test_the_real_key_replaces_the_dummy_and_is_never_shown"
+   ]
+  },
+  {
+   "regression": "The gateway doesn't check Host",
+   "caught": true,
+   "caught_by": [
+    "test_gateway_answers_only_this_machine[headers0-False]"
+   ]
+  },
+  {
+   "regression": "A secret used as an object key is missed",
+   "caught": true,
+   "caught_by": [
+    "test_each_kind_is_found_and_masked_wherever_it_is[Anthropic key]"
+   ]
+  },
+  {
+   "regression": "A secret is found, and the original is sent",
+   "caught": true,
+   "caught_by": [
+    "test_gateway_blocks_or_redacts[/v1/messages-claude-opus-5-6-messages-items0]"
+   ]
+  },
+  {
+   "regression": "Only tool calls are checked for secrets",
+   "caught": true,
+   "caught_by": [
+    "test_wrap_blocks_before_the_server_sees_it"
+   ]
+  },
+  {
+   "regression": "Import aliases aren't followed",
+   "caught": true,
+   "caught_by": [
+    "test_unsafe_python_is_refused[from os import system as s\\ns('x')-content]"
+   ]
+  },
+  {
+   "regression": "A failed semgrep run counts as a pass",
+   "caught": true,
+   "caught_by": [
+    "test_semgrep"
+   ]
+  },
+  {
+   "regression": "A diff is blamed for lines it doesn't add",
+   "caught": true,
+   "caught_by": [
+    "test_diffs_are_read_line_by_line"
+   ]
+  },
+  {
+   "regression": "The local page doesn't check Host or Origin",
+   "caught": true,
+   "caught_by": [
+    "test_only_this_machine_and_only_reading[/]"
+   ]
+  },
+  {
+   "regression": "The event stream doesn't resume",
+   "caught": true,
+   "caught_by": [
+    "test_events_are_live_and_resume"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" role="img" aria-label="reckon-proxy v0.3 benchmark card. Shared budget ledger: 0.04 ms per atomic SQLite charge. Malformed input: 80,000 fuzz cases. Deliberate regressions: 14/14 caught by the tests. Runtime dependencies: 0 to install or audit." font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>reckon-proxy v0.3 benchmark card. Shared budget ledger: 0.04 ms per atomic SQLite charge. Malformed input: 80,000 fuzz cases. Deliberate regressions: 14/14 caught by the tests. Runtime dependencies: 0 to install or audit.</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#257de0"/></marker></defs>
+<rect x="0" y="0" width="1200" height="600" rx="18" fill="#0d1117"/>
+<text x="40" y="68" font-size="38" fill="#e6edf3" font-weight="700" text-anchor="start">reckon-proxy</text>
+<rect x="290" y="40" width="72" height="34" rx="17" fill="#257de0"/>
+<text x="326" y="63" font-size="18" fill="#ffffff" font-weight="600" text-anchor="middle">v0.3</text>
+<text x="40" y="106" font-size="22" fill="#9da7b1" font-weight="400" text-anchor="start">Measured on local mocks, with no paid API calls</text>
+<rect x="40" y="140" width="268" height="400" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="60" y="176" font-size="18" fill="#9da7b1" font-weight="600" text-anchor="start">Shared budget ledger</text>
+<text x="60" y="242" font-size="48" fill="#e6edf3" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">0.04 ms</text>
+<text x="60" y="276" font-size="17" fill="#e6edf3" font-weight="400" text-anchor="start">per atomic SQLite charge</text>
+<text x="60" y="326" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Calls, 12 processes</text>
+<text x="288" y="326" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">142</text>
+<path d="M60 342L288 342" stroke="#30363d" stroke-width="1" />
+<text x="60" y="374" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Spent, $1.00 cap</text>
+<text x="288" y="374" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">$0.994</text>
+<path d="M60 390L288 390" stroke="#30363d" stroke-width="1" />
+<text x="60" y="446" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">20 races, none over the cap.</text>
+<text x="60" y="470" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Median of 2,000 charges,</text>
+<text x="60" y="494" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">0.14 ms at p99. Apple M4.</text>
+<rect x="324" y="140" width="268" height="400" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="344" y="176" font-size="18" fill="#9da7b1" font-weight="600" text-anchor="start">Malformed input</text>
+<text x="344" y="242" font-size="48" fill="#e6edf3" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">80,000</text>
+<text x="344" y="276" font-size="17" fill="#e6edf3" font-weight="400" text-anchor="start">fuzz cases</text>
+<text x="344" y="326" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Crashes</text>
+<text x="572" y="326" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">0</text>
+<path d="M344 342L572 342" stroke="#30363d" stroke-width="1" />
+<text x="344" y="374" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Budget holds left behind</text>
+<text x="572" y="374" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">0</text>
+<path d="M344 390L572 390" stroke="#30363d" stroke-width="1" />
+<text x="344" y="446" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Requests, provider replies,</text>
+<text x="344" y="470" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">streams and tool calls,</text>
+<text x="344" y="494" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">from a fixed seed.</text>
+<rect x="608" y="140" width="268" height="400" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="628" y="176" font-size="18" fill="#9da7b1" font-weight="600" text-anchor="start">Deliberate regressions</text>
+<text x="628" y="242" font-size="48" fill="#e6edf3" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">14/14</text>
+<text x="628" y="276" font-size="17" fill="#e6edf3" font-weight="400" text-anchor="start">caught by the tests</text>
+<text x="628" y="326" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Tests</text>
+<text x="856" y="326" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">279</text>
+<path d="M628 342L856 342" stroke="#30363d" stroke-width="1" />
+<text x="628" y="374" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Python</text>
+<text x="856" y="374" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">3.11 to 3.14</text>
+<path d="M628 390L856 390" stroke="#30363d" stroke-width="1" />
+<text x="628" y="446" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Budget, vault, secret, policy</text>
+<text x="628" y="470" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">and web page code, broken</text>
+<text x="628" y="494" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">one piece at a time.</text>
+<rect x="892" y="140" width="268" height="400" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="912" y="176" font-size="18" fill="#9da7b1" font-weight="600" text-anchor="start">Runtime dependencies</text>
+<text x="912" y="242" font-size="48" fill="#e6edf3" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">0</text>
+<text x="912" y="276" font-size="17" fill="#e6edf3" font-weight="400" text-anchor="start">to install or audit</text>
+<text x="912" y="326" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">MCP servers</text>
+<text x="1140" y="326" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">stdio</text>
+<path d="M912 342L1140 342" stroke="#30363d" stroke-width="1" />
+<text x="912" y="374" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Model APIs</text>
+<text x="1140" y="374" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">HTTP and SSE</text>
+<path d="M912 390L1140 390" stroke="#30363d" stroke-width="1" />
+<text x="912" y="446" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Python 3.11 or newer, and its</text>
+<text x="912" y="470" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">standard library: sqlite3, ast,</text>
+<text x="912" y="494" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">http.server, hmac.</text>
+<text x="40" y="574" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Rerun every number: python benchmarks/measure.py, fuzz.py and regressions.py</text>
+</svg>

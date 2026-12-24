@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 746" width="1200" height="746" role="img" aria-label="Architecture. Agents send tool calls through wrap, over stdio, and model calls through gateway, over HTTP. Both check every call and share one SQLite ledger, which status and a local page read. Only allowed calls reach the MCP server or the provider." font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>Architecture. Agents send tool calls through wrap, over stdio, and model calls through gateway, over HTTP. Both check every call and share one SQLite ledger, which status and a local page read. Only allowed calls reach the MCP server or the provider.</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#257de0"/></marker></defs>
+<rect x="0" y="0" width="1200" height="746" rx="18" fill="#0d1117"/>
+<text x="40" y="48" font-size="26" fill="#e6edf3" font-weight="700" text-anchor="start">One control plane on two wires</text>
+<rect x="40" y="72" width="1120" height="60" rx="10" fill="#257de0"/>
+<text x="600" y="110" font-size="22" fill="#ffffff" font-weight="700" text-anchor="middle">Your agents: Claude Code, Codex CLI, any MCP client or SDK</text>
+<rect x="40" y="206" width="340" height="360" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="60" y="238" font-size="19" fill="#e6edf3" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">wrap</text>
+<rect x="60" y="256" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="76" y="282" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">Secrets</text>
+<text x="76" y="304" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">block or mask before forwarding</text>
+<rect x="60" y="332" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="76" y="358" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">Policy</text>
+<text x="76" y="380" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">tools, paths, AST checks on code</text>
+<rect x="60" y="408" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="76" y="434" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">Loops</text>
+<text x="76" y="456" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">warn or stop on repeated failures</text>
+<rect x="60" y="484" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="76" y="510" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">Budget</text>
+<text x="76" y="532" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">charged as each call goes out</text>
+<rect x="430" y="206" width="340" height="360" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="450" y="238" font-size="19" fill="#e6edf3" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">--state-db</text>
+<rect x="450" y="256" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="466" y="282" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">SQLite WAL ledger</text>
+<text x="466" y="304" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">one cap, one lock per decision</text>
+<rect x="450" y="332" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="466" y="358" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">Append-only events</text>
+<text x="466" y="380" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">names and costs, never content</text>
+<rect x="450" y="408" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="466" y="434" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">reckon-proxy status</text>
+<text x="466" y="456" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">read or change the budget</text>
+<rect x="450" y="484" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="466" y="510" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">reckon-proxy ui</text>
+<text x="466" y="532" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">live page on 127.0.0.1:4811</text>
+<rect x="820" y="206" width="340" height="360" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="840" y="238" font-size="19" fill="#e6edf3" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">gateway</text>
+<rect x="840" y="256" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="856" y="282" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">/v1/messages</text>
+<text x="856" y="304" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">/v1/chat/completions, /v1/responses</text>
+<rect x="840" y="332" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="856" y="358" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">Secrets and loops</text>
+<text x="856" y="380" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">the whole conversation is checked</text>
+<rect x="840" y="408" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="856" y="434" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start">Budget</text>
+<text x="856" y="456" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">held before sending, then metered</text>
+<rect x="840" y="484" width="300" height="62" rx="10" fill="#21262d" stroke="#30363d"/>
+<text x="856" y="510" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">--upstream-key-env</text>
+<text x="856" y="532" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">swaps a dummy key for the real one</text>
+<path d="M210 134L210 202" stroke="#257de0" stroke-width="2" marker-end="url(#a)"/>
+<text x="224" y="174" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">tool calls, JSON-RPC over stdio</text>
+<path d="M990 134L990 202" stroke="#257de0" stroke-width="2" marker-end="url(#a)"/>
+<text x="976" y="174" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">model calls, HTTP and SSE</text>
+<path d="M384 400L426 400" stroke="#257de0" stroke-width="2" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M774 400L816 400" stroke="#257de0" stroke-width="2" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M210 568L210 626" stroke="#257de0" stroke-width="2" marker-end="url(#a)"/>
+<text x="224" y="602" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">allowed calls only</text>
+<path d="M990 568L990 626" stroke="#257de0" stroke-width="2" marker-end="url(#a)"/>
+<text x="976" y="602" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">allowed calls only</text>
+<path d="M600 568L600 626" stroke="#257de0" stroke-width="2" marker-end="url(#a)"/>
+<rect x="40" y="630" width="340" height="76" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="210" y="662" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="middle">Your MCP server</text>
+<text x="210" y="686" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="middle">in its own process group</text>
+<rect x="430" y="630" width="340" height="76" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="600" y="662" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="middle">Receipt</text>
+<text x="600" y="686" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="middle">JSON, signed with your key if you set one</text>
+<rect x="820" y="630" width="340" height="76" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="990" y="662" font-size="18" fill="#e6edf3" font-weight="600" text-anchor="middle">Anthropic and OpenAI</text>
+<text x="990" y="686" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="middle">called directly, over TLS</text>
+</svg>

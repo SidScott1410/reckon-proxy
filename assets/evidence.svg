@@ -1,0 +1,213 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 710" width="1200" height="710" role="img" aria-label="Three charts. 12 processes racing for $1.00 made 142 calls and stopped at $0.994. The gateway adds 6 ms to a 3.5 MB request, or 32 ms with secret blocking. Of 125 calls that broke a rule, 0 reached the server." font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>Three charts. 12 processes racing for $1.00 made 142 calls and stopped at $0.994. The gateway adds 6 ms to a 3.5 MB request, or 32 ms with secret blocking. Of 125 calls that broke a rule, 0 reached the server.</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#257de0"/></marker></defs>
+<rect x="0" y="0" width="1200" height="710" rx="18" fill="#0d1117"/>
+<text x="40" y="54" font-size="28" fill="#e6edf3" font-weight="700" text-anchor="start">The cap holds, the cost is small, and refused means refused</text>
+<text x="40" y="84" font-size="18" fill="#9da7b1" font-weight="400" text-anchor="start">Plotted from benchmarks/results, which the scripts in the repo regenerate.</text>
+<text x="40" y="130" font-size="20" fill="#e6edf3" font-weight="600" text-anchor="start">12 processes race for $1.00</text>
+<text x="40" y="154" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Total spent after each of 142 calls at $0.007</text>
+<path d="M100 440L650 440" stroke="#30363d" stroke-width="1" />
+<text x="90" y="445" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">$0.00</text>
+<path d="M100 378.636L650 378.636" stroke="#30363d" stroke-width="1" />
+<text x="90" y="383.636" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">$0.25</text>
+<path d="M100 317.273L650 317.273" stroke="#30363d" stroke-width="1" />
+<text x="90" y="322.273" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">$0.50</text>
+<path d="M100 255.909L650 255.909" stroke="#30363d" stroke-width="1" />
+<text x="90" y="260.909" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">$0.75</text>
+<path d="M100 194.545L650 194.545" stroke="#f0883e" stroke-width="2" stroke-dasharray="6 5"/>
+<text x="90" y="199.545" font-size="15" fill="#f0883e" font-weight="600" text-anchor="end">$1.00</text>
+<text x="100" y="185.545" font-size="15" fill="#f0883e" font-weight="600" text-anchor="start">Cap</text>
+<path d="M100.0 440.0V438.3L112.4 438.3V436.6L116.7 436.6V434.8L120.4 434.8V433.1L126.5 433.1V431.4L128.4 431.4V429.7L130.6 429.7V428.0L132.7 428.0V426.3L135.7 426.3V424.5L138.1 424.5V422.8L139.6 422.8V421.1L143.1 421.1V419.4L147.7 419.4V417.7L150.7 417.7V415.9L158.2 415.9V414.2L161.5 414.2V412.5L165.7 412.5V410.8L169.1 410.8V409.1L170.7 409.1V407.4L179.0 407.4V405.6L179.9 405.6V403.9L187.6 403.9V402.2L189.0 402.2V400.5L190.2 400.5V398.8L191.8 398.8V397.0L194.6 397.0V395.3L198.1 395.3V393.6L200.2 393.6V391.9L202.4 391.9V390.2L205.3 390.2V388.5L213.6 388.5V386.7L215.8 386.7V385.0L223.3 385.0V383.3L225.5 383.3V381.6L230.9 381.6V379.9L234.2 379.9V378.1L235.8 378.1V376.4L240.1 376.4V374.7L243.3 374.7V373.0L251.0 373.0V371.3L261.8 371.3V369.6L269.8 369.6V367.8L272.2 367.8V366.1L278.7 366.1V364.4L280.8 364.4V362.7L282.5 362.7V361.0L291.2 361.0V359.2L292.2 359.2V357.5L298.5 357.5V355.8L300.0 355.8V354.1L303.9 354.1V352.4L308.7 352.4V350.7L311.2 350.7V348.9L314.5 348.9V347.2L316.5 347.2V345.5L320.0 345.5V343.8L320.7 343.8V342.1L327.6 342.1V340.3L330.2 340.3V338.6L339.8 338.6V336.9L346.9 336.9V335.2L349.3 335.2V333.5L350.0 333.5V331.8L356.4 331.8V330.0L361.0 330.0V328.3L365.3 328.3V326.6L366.1 326.6V324.9L371.9 324.9V323.2L380.5 323.2V321.4L381.6 321.4V319.7L383.3 319.7V318.0L389.7 318.0V316.3L391.8 316.3V314.6L393.0 314.6V312.9L394.3 312.9V311.1L398.5 311.1V309.4L402.4 309.4V307.7L409.7 307.7V306.0L413.2 306.0V304.3L421.5 304.3V302.5L427.8 302.5V300.8L430.6 300.8V299.1L432.0 299.1V297.4L437.9 297.4V295.7L442.7 295.7V294.0L445.1 294.0V292.2L446.6 292.2V290.5L449.4 290.5V288.8L455.6 288.8V287.1L458.8 287.1V285.4L459.7 285.4V283.6L464.5 283.6V281.9L467.3 281.9V280.2L468.5 280.2V278.5L471.7 278.5V276.8L474.6 276.8V275.1L476.9 275.1V273.3L483.4 273.3V271.6L485.5 271.6V269.9L488.9 269.9V268.2L492.1 268.2V266.5L495.1 266.5V264.7L499.9 264.7V263.0L502.2 263.0V261.3L507.0 261.3V259.6L511.6 259.6V257.9L518.0 257.9V256.2L519.4 256.2V254.4L522.5 254.4V252.7L524.6 252.7V251.0L527.4 251.0V249.3L529.7 249.3V247.6L537.0 247.6V245.8L540.5 245.8V244.1L543.3 244.1V242.4L545.3 242.4V240.7L550.5 240.7V239.0L556.2 239.0V237.3L559.6 237.3V235.5L560.5 235.5V233.8L561.8 233.8V232.1L565.3 232.1V230.4L567.9 230.4V228.7L570.6 228.7V226.9L572.0 226.9V225.2L575.7 225.2V223.5L577.9 223.5V221.8L581.2 221.8V220.1L583.3 220.1V218.4L585.6 218.4V216.6L586.7 216.6V214.9L594.4 214.9V213.2L597.0 213.2V211.5L601.7 211.5V209.8L606.9 209.8V208.0L611.5 208.0V206.3L615.2 206.3V204.6L618.8 204.6V202.9L622.2 202.9V201.2L625.3 201.2V199.5L628.4 199.5V197.7L639.2 197.7V196.0" fill="none" stroke="#257de0" stroke-width="3"/>
+<circle cx="639.2" cy="196.0" r="6" fill="#257de0"/>
+<text x="650" y="361.455" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end">$0.994, then all refused</text>
+<text x="40" y="482" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">Who spent, and when: 11 of 12 got calls in</text>
+<circle cx="100.0" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="112.4" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="116.7" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="120.4" cy="541" r="3.5" fill="#257de0"/>
+<circle cx="126.5" cy="554" r="3.5" fill="#257de0"/>
+<circle cx="128.4" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="130.6" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="132.7" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="135.7" cy="554" r="3.5" fill="#257de0"/>
+<circle cx="138.1" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="139.6" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="143.1" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="147.7" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="150.7" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="158.2" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="161.5" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="165.7" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="169.1" cy="541" r="3.5" fill="#257de0"/>
+<circle cx="170.7" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="179.0" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="179.9" cy="541" r="3.5" fill="#257de0"/>
+<circle cx="187.6" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="189.0" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="190.2" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="191.8" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="194.6" cy="541" r="3.5" fill="#257de0"/>
+<circle cx="198.1" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="200.2" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="202.4" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="205.3" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="213.6" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="215.8" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="223.3" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="225.5" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="230.9" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="234.2" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="235.8" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="240.1" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="243.3" cy="541" r="3.5" fill="#257de0"/>
+<circle cx="251.0" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="261.8" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="269.8" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="272.2" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="278.7" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="280.8" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="282.5" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="291.2" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="292.2" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="298.5" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="300.0" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="303.9" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="308.7" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="311.2" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="314.5" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="316.5" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="320.0" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="320.7" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="327.6" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="330.2" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="339.8" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="346.9" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="349.3" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="350.0" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="356.4" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="361.0" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="365.3" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="366.1" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="371.9" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="380.5" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="381.6" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="383.3" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="389.7" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="391.8" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="393.0" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="394.3" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="398.5" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="402.4" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="409.7" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="413.2" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="421.5" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="427.8" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="430.6" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="432.0" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="437.9" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="442.7" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="445.1" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="446.6" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="449.4" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="455.6" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="458.8" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="459.7" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="464.5" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="467.3" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="468.5" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="471.7" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="474.6" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="476.9" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="483.4" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="485.5" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="488.9" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="492.1" cy="554" r="3.5" fill="#257de0"/>
+<circle cx="495.1" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="499.9" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="502.2" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="507.0" cy="554" r="3.5" fill="#257de0"/>
+<circle cx="511.6" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="518.0" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="519.4" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="522.5" cy="593" r="3.5" fill="#257de0"/>
+<circle cx="524.6" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="527.4" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="529.7" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="537.0" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="540.5" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="543.3" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="545.3" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="550.5" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="556.2" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="559.6" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="560.5" cy="541" r="3.5" fill="#257de0"/>
+<circle cx="561.8" cy="632" r="3.5" fill="#257de0"/>
+<circle cx="565.3" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="567.9" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="570.6" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="572.0" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="575.7" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="577.9" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="581.2" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="583.3" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="585.6" cy="541" r="3.5" fill="#257de0"/>
+<circle cx="586.7" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="594.4" cy="567" r="3.5" fill="#257de0"/>
+<circle cx="597.0" cy="515" r="3.5" fill="#257de0"/>
+<circle cx="601.7" cy="554" r="3.5" fill="#257de0"/>
+<circle cx="606.9" cy="502" r="3.5" fill="#257de0"/>
+<circle cx="611.5" cy="619" r="3.5" fill="#257de0"/>
+<circle cx="615.2" cy="606" r="3.5" fill="#257de0"/>
+<circle cx="618.8" cy="528" r="3.5" fill="#257de0"/>
+<circle cx="622.2" cy="554" r="3.5" fill="#257de0"/>
+<circle cx="625.3" cy="580" r="3.5" fill="#257de0"/>
+<circle cx="628.4" cy="554" r="3.5" fill="#257de0"/>
+<circle cx="639.2" cy="554" r="3.5" fill="#257de0"/>
+<text x="100" y="680" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">0 ms</text>
+<text x="650" y="680" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">66 ms</text>
+<path d="M700 118L700 690" stroke="#30363d" stroke-width="1" />
+<text x="740" y="130" font-size="20" fill="#e6edf3" font-weight="600" text-anchor="start">Time the gateway adds to a request</text>
+<text x="740" y="154" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">3.5 MB conversation, median of 30</text>
+<text x="740" y="186" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">Default</text>
+<text x="1160" y="186" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">6 ms</text>
+<rect x="740" y="196" width="420" height="10" rx="5" fill="#161b22"/>
+<rect x="740" y="196" width="75.2653" height="10" rx="5" fill="#257de0"/>
+<text x="740" y="238" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">With --state-db</text>
+<text x="1160" y="238" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">6 ms</text>
+<rect x="740" y="248" width="420" height="10" rx="5" fill="#161b22"/>
+<rect x="740" y="248" width="74.2967" height="10" rx="5" fill="#257de0"/>
+<text x="740" y="290" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">And --block-secrets</text>
+<text x="1160" y="290" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">32 ms</text>
+<rect x="740" y="300" width="420" height="10" rx="5" fill="#161b22"/>
+<rect x="740" y="300" width="420" height="10" rx="5" fill="#257de0"/>
+<text x="740" y="344" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">On a 2 KB request, all of it together adds 0.4 ms.</text>
+<path d="M740 372L1160 372" stroke="#30363d" stroke-width="1" />
+<text x="740" y="412" font-size="20" fill="#e6edf3" font-weight="600" text-anchor="start">What happens to calls that break a rule</text>
+<text x="740" y="436" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="start">125 calls sent to a real wrap process</text>
+<text x="740" y="474" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="start">Rule</text>
+<text x="1000" y="474" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">Code</text>
+<text x="1160" y="474" font-size="15" fill="#9da7b1" font-weight="400" text-anchor="end">Refused</text>
+<path d="M740 482L1160 482" stroke="#30363d" stroke-width="1" />
+<text x="740" y="502" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">Budget</text>
+<text x="1000" y="502" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">-32050</text>
+<text x="1160" y="502" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">25 of 25</text>
+<path d="M740 512L1160 512" stroke="#30363d" stroke-width="1" />
+<text x="740" y="532" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">Denied tool</text>
+<text x="1000" y="532" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">-32051</text>
+<text x="1160" y="532" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">25 of 25</text>
+<path d="M740 542L1160 542" stroke="#30363d" stroke-width="1" />
+<text x="740" y="562" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">Unsafe code</text>
+<text x="1000" y="562" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">-32051</text>
+<text x="1160" y="562" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">25 of 25</text>
+<path d="M740 572L1160 572" stroke="#30363d" stroke-width="1" />
+<text x="740" y="592" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">Secret</text>
+<text x="1000" y="592" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">-32051</text>
+<text x="1160" y="592" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">25 of 25</text>
+<path d="M740 602L1160 602" stroke="#30363d" stroke-width="1" />
+<text x="740" y="622" font-size="16" fill="#e6edf3" font-weight="400" text-anchor="start">Loop</text>
+<text x="1000" y="622" font-size="16" fill="#9da7b1" font-weight="400" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">-32052</text>
+<text x="1160" y="622" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">25 of 25</text>
+<path d="M740 632L1160 632" stroke="#30363d" stroke-width="1" />
+<text x="740" y="662" font-size="18" fill="#e6edf3" font-weight="700" text-anchor="start">Reached the server</text>
+<text x="1160" y="662" font-size="22" fill="#e6edf3" font-weight="700" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">0</text>
+</svg>

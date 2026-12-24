@@ -1,0 +1,33 @@
+{
+ "version": "0.3.0",
+ "seed": 7,
+ "cases": 80000,
+ "crashes": 0,
+ "parts_with_holds_left": 0,
+ "parts": {
+  "requests": {
+   "cases": 25000,
+   "crashes": {}
+  },
+  "replies": {
+   "cases": 25000,
+   "crashes": {},
+   "holds_left": false
+  },
+  "stdio": {
+   "cases": 25000,
+   "crashes": {},
+   "tokens_let_through": 0
+  },
+  "http": {
+   "cases": 5000,
+   "crashes": {},
+   "holds_left": false,
+   "outcomes": {
+    "200": 4238,
+    "400": 299,
+    "500": 463
+   }
+  }
+ }
+}
