@@ -22,7 +22,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 
 from conftest import MOCK, OPUS, Client, Gateway  # noqa: E402
+from mock_http_mcp import HttpMcp  # noqa: E402
 from mock_upstream import Upstream  # noqa: E402
+from test_http_mcp import Proxy  # noqa: E402
 
 from reckon_proxy import __version__  # noqa: E402
 from reckon_proxy.ledger import SharedOverBudget, StateDB  # noqa: E402
@@ -128,6 +130,7 @@ def measure_gateway(tmp):
         "default": [],
         "state_db": ["--state-db", str(tmp / "a.db")],
         "state_db_block_secrets": ["--state-db", str(tmp / "b.db"), "--block-secrets"],
+        "route_policy": ["--route-policy", "auto"],
     }
     gateways = {m: Gateway(upstream, tmp / f"{m}.json", *options) for m, options in modes.items()}
     out = {}
@@ -178,6 +181,33 @@ def measure_wrap(tmp):
         out["added_ms"][label] = times(lambda n, c=c: c.call("echo", n=n)) - base
         c.close()
     return out
+
+
+def measure_wrap_http(tmp):
+    """Each call opens a connection, with and without the proxy, which opens one more to the server."""
+    server = HttpMcp()
+    everything = ("--state-db", str(tmp / "h.db"), "--block-secrets", "--code-policy", "--budget-usd", "100")
+    proxies = {"default": Proxy(server, tmp / "h0.json", "--budget-usd", "100"),
+               "everything": Proxy(server, tmp / "h1.json", *everything)}  # fmt: skip
+    ports = {"direct": server.server.server_address[1], **{name: p.port for name, p in proxies.items()}}
+    times = {name: [] for name in ports}
+    for n in range(500):
+        params = {"name": "echo", "arguments": {"n": n}}
+        body = json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": params})
+        for name, port in ports.items():
+            began = time.perf_counter()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            conn.request("POST", "/mcp", body, {"Content-Type": "application/json"})
+            answer = json.loads(conn.getresponse().read())
+            conn.close()
+            times[name].append((time.perf_counter() - began) * 1000)
+            assert answer["id"] == n and "result" in answer, answer
+    for p in proxies.values():
+        p.stop()
+    server.close()
+    median = {name: statistics.median(t) for name, t in times.items()}
+    added = {name: median[name] - median["direct"] for name in proxies}
+    return {"calls": 500, "direct_ms": median["direct"], "added_ms": added}
 
 
 def measure_worktree(tmp):
@@ -240,6 +270,7 @@ if __name__ == "__main__":
             "charge": measure_charge(tmp),
             "gateway": measure_gateway(tmp),
             "wrap": measure_wrap(tmp),
+            "wrap_http": measure_wrap_http(tmp),
             "refusals": measure_refusals(tmp),
             "worktree": measure_worktree(tmp),
         }  # fmt: skip

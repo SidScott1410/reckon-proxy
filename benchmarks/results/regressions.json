@@ -1,6 +1,6 @@
 {
- "injected": 40,
- "caught": 40,
+ "injected": 69,
+ "caught": 69,
  "regressions": [
   {
    "regression": "The balance is read without the write lock",
@@ -280,6 +280,209 @@
    "caught": true,
    "caught_by": [
     "test_events_are_live_and_resume"
+   ]
+  },
+  {
+   "regression": "Gemini's thinking is free",
+   "caught": true,
+   "caught_by": [
+    "test_gemini_is_forwarded_unchanged_and_priced_exactly[]"
+   ]
+  },
+  {
+   "regression": "Cached Gemini tokens are paid in full",
+   "caught": true,
+   "caught_by": [
+    "test_gemini_is_forwarded_unchanged_and_priced_exactly[]"
+   ]
+  },
+  {
+   "regression": "Google's half price never ends",
+   "caught": true,
+   "caught_by": [
+    "test_the_half_price_ends_with_the_year"
+   ]
+  },
+  {
+   "regression": "A Gemini reply can leave out its cost",
+   "caught": true,
+   "caught_by": [
+    "test_replies_that_would_hide_their_cost_are_refused[fields=candidates]"
+   ]
+  },
+  {
+   "regression": "A header can leave out the cost",
+   "caught": true,
+   "caught_by": [
+    "test_headers_that_would_hide_the_cost_are_dropped"
+   ]
+  },
+  {
+   "regression": "The client's Gemini key stays in the URL",
+   "caught": true,
+   "caught_by": [
+    "test_the_gateways_key_replaces_the_clients_in_both_places"
+   ]
+  },
+  {
+   "regression": "Gemini calls without ids aren't matched",
+   "caught": true,
+   "caught_by": [
+    "test_gemini_loops[kwargs1]"
+   ]
+  },
+  {
+   "regression": "Gemini's array only arrives at the end",
+   "caught": true,
+   "caught_by": [
+    "test_pieces_arrive_as_they_are_produced_and_a_cut_stream_is_charged[array]"
+   ]
+  },
+  {
+   "regression": "A reply that breaks off looks complete",
+   "caught": true,
+   "caught_by": [
+    "test_a_stream_that_breaks_off_moves_the_next_request"
+   ]
+  },
+  {
+   "regression": "A task across many files goes to the cheap model",
+   "caught": true,
+   "caught_by": [
+    "test_what_looks_hard[rename in a.py b.py c.py d.py-hard]"
+   ]
+  },
+  {
+   "regression": "Security work goes to the cheap model",
+   "caught": true,
+   "caught_by": [
+    "test_what_looks_hard[rename the password field-hard]"
+   ]
+  },
+  {
+   "regression": "A task can get easier again",
+   "caught": true,
+   "caught_by": [
+    "test_a_task_never_gets_easier_whatever_is_said"
+   ]
+  },
+  {
+   "regression": "It routes to a dearer model",
+   "caught": true,
+   "caught_by": [
+    "test_only_to_a_model_that_costs_no_more[claude-haiku-5-5-claude-haiku-5-5-claude-haiku-5-5]"
+   ]
+  },
+  {
+   "regression": "A failing cheap model isn't replaced",
+   "caught": true,
+   "caught_by": [
+    "test_a_failure_goes_to_the_model_that_was_asked_for[400]"
+   ]
+  },
+  {
+   "regression": "The failing model is tried again every time",
+   "caught": true,
+   "caught_by": [
+    "test_a_failure_goes_to_the_model_that_was_asked_for[400]"
+   ]
+  },
+  {
+   "regression": "A local server gets the provider's key",
+   "caught": true,
+   "caught_by": [
+    "test_a_local_server_gets_no_credentials_and_costs_nothing"
+   ]
+  },
+  {
+   "regression": "A local server gets the client's credentials",
+   "caught": true,
+   "caught_by": [
+    "test_a_local_server_gets_no_credentials_and_costs_nothing"
+   ]
+  },
+  {
+   "regression": "The routed model isn't in the savings",
+   "caught": true,
+   "caught_by": [
+    "test_routing_changes_the_model_and_nothing_else[False]"
+   ]
+  },
+  {
+   "regression": "Two clients' calls are mixed up",
+   "caught": true,
+   "caught_by": [
+    "test_clients_that_use_the_same_number_do_not_mix"
+   ]
+  },
+  {
+   "regression": "wrap-http doesn't check Host or Origin",
+   "caught": true,
+   "caught_by": [
+    "test_websites_are_kept_out[headers0]"
+   ]
+  },
+  {
+   "regression": "A header names another tool",
+   "caught": true,
+   "caught_by": [
+    "test_headers_have_to_agree_with_the_message[headers2-False]"
+   ]
+  },
+  {
+   "regression": "A header carries a secret",
+   "caught": true,
+   "caught_by": [
+    "test_secrets_are_blocked_or_masked_in_the_message_and_its_headers"
+   ]
+  },
+  {
+   "regression": "The original message is sent, not the checked one",
+   "caught": true,
+   "caught_by": [
+    "test_secrets_are_blocked_or_masked_in_the_message_and_its_headers"
+   ]
+  },
+  {
+   "regression": "A redirect leads past the checks",
+   "caught": true,
+   "caught_by": [
+    "test_a_redirect_is_not_followed_or_passed_on"
+   ]
+  },
+  {
+   "regression": "The old transport leads past the checks",
+   "caught": true,
+   "caught_by": [
+    "test_a_server_cannot_send_messages_elsewhere"
+   ]
+  },
+  {
+   "regression": "Hanging up doesn't cancel",
+   "caught": true,
+   "caught_by": [
+    "test_hanging_up_cancels_the_call"
+   ]
+  },
+  {
+   "regression": "Old clients never hear of a refusal",
+   "caught": true,
+   "caught_by": [
+    "test_the_first_version_of_the_transport"
+   ]
+  },
+  {
+   "regression": "A secret hides in the request's id",
+   "caught": true,
+   "caught_by": [
+    "test_a_secret_cannot_hide_in_the_id_or_the_method[--block-secrets]"
+   ]
+  },
+  {
+   "regression": "An answer on a later GET isn't counted",
+   "caught": true,
+   "caught_by": [
+    "test_sessions_and_an_answer_that_comes_on_a_later_get"
    ]
   }
  ]

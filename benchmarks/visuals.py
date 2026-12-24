@@ -87,9 +87,9 @@ def metrics(measured, fuzz, broken, tests):
          ["Requests, provider replies,", "streams and tool calls,", "from a fixed seed."]),
         ("Deliberate regressions", f"{broken['caught']}/{broken['injected']}", "caught by the tests",
          [("Tests", str(tests)), ("Python", "3.11 to 3.14")],
-         ["Budget, vault, secret, policy", "and web page code, broken", "one piece at a time."]),
+         ["Budget, routing, secret, policy", "and HTTP code, broken one", "piece at a time."]),
         ("Runtime dependencies", "0", "to install or audit",
-         [("MCP servers", "stdio"), ("Model APIs", "HTTP and SSE")],
+         [("MCP servers", "stdio, HTTP"), ("Model APIs", "HTTP and SSE")],
          ["Python 3.11 or newer, and its", "standard library: sqlite3, ast,", "http.server, hmac."]),
     ]  # fmt: skip
 
@@ -135,7 +135,7 @@ def architecture():
         text(40, 48, "One control plane on two wires", 26, weight=700),
         rect(40, 72, 1120, 60, ACCENT, None, 10),
         text(600, 110, "Your agents: Claude Code, Codex CLI, any MCP client or SDK", 22, "#ffffff", 700, "middle"),
-        *column(40, "wrap", [
+        *column(40, "wrap and wrap-http", [
             ("Secrets", "block or mask before forwarding", False),
             ("Policy", "tools, paths, AST checks on code", False),
             ("Loops", "warn or stop on repeated failures", False),
@@ -148,26 +148,26 @@ def architecture():
             ("reckon-proxy ui", "live page on 127.0.0.1:4811", True),
         ]),
         *column(820, "gateway", [
-            ("/v1/messages", "/v1/chat/completions, /v1/responses", True),
+            ("Three model APIs", "Anthropic, OpenAI, Google Gemini", False),
             ("Secrets and loops", "the whole conversation is checked", False),
-            ("Budget", "held before sending, then metered", False),
+            ("Budget and routing", "held first; easy tasks go cheaper", False),
             ("--upstream-key-env", "swaps a dummy key for the real one", True),
         ]),
-        arrow(210, 134, 210, 202), text(224, 174, "tool calls, JSON-RPC over stdio", 15, QUIET),
+        arrow(210, 134, 210, 202), text(224, 174, "tool calls, over stdio or HTTP", 15, QUIET),
         arrow(990, 134, 990, 202), text(976, 174, "model calls, HTTP and SSE", 15, QUIET, anchor="end"),
         arrow(384, 400, 426, 400, True), arrow(774, 400, 816, 400, True),
         arrow(210, 568, 210, 626), text(224, 602, "allowed calls only", 15, QUIET),
         arrow(990, 568, 990, 626), text(976, 602, "allowed calls only", 15, QUIET, anchor="end"),
         arrow(600, 568, 600, 626),
         rect(40, 630, 340, 76), text(210, 662, "Your MCP server", 18, weight=600, anchor="middle"),
-        text(210, 686, "in its own process group", 15, QUIET, anchor="middle"),
+        text(210, 686, "a local process, or a remote URL", 15, QUIET, anchor="middle"),
         rect(430, 630, 340, 76), text(600, 662, "Receipt", 18, weight=600, anchor="middle"),
         text(600, 686, "JSON, signed with your key if you set one", 15, QUIET, anchor="middle"),
-        rect(820, 630, 340, 76), text(990, 662, "Anthropic and OpenAI", 18, weight=600, anchor="middle"),
+        rect(820, 630, 340, 76), text(990, 662, "Anthropic, OpenAI and Google", 18, weight=600, anchor="middle"),
         text(990, 686, "called directly, over TLS", 15, QUIET, anchor="middle"),
     ]  # fmt: skip
     label = (
-        "Architecture. Agents send tool calls through wrap, over stdio, and model calls through gateway, over HTTP. "
+        "Architecture. Agents send tool calls through wrap or wrap-http, and model calls through gateway. "
         "Both check every call and share one SQLite ledger, which status and a local page read. Only allowed calls "
         "reach the MCP server or the provider."
     )
@@ -218,7 +218,7 @@ def evidence(measured):
               ]  # fmt: skip
     everything = "state_db_block_secrets"
     rows = [("Default", "default"), ("With --state-db", "state_db"), ("And --block-secrets", everything)]
-    longest = max(big["added_ms"].values())
+    longest = max(big["added_ms"][key] for _, key in rows)
     for i, (name, key) in enumerate(rows):
         ms, at = big["added_ms"][key], 186 + 52 * i
         parts += [text(740, at, name, 16), text(1160, at, f"{ms:.0f} ms", 16, weight=600, anchor="end", mono=True)]
@@ -256,7 +256,7 @@ def social(cards):
     for i, (_, value, unit, *_) in enumerate(cards):
         x = 64 + 292 * i
         parts += [rect(x, 380, 276, 160), text(x + 22, 458, value, 46, weight=700, mono=True)]
-        unit = {"0": "runtime dependencies", "80,000": "fuzz cases, 0 crashes"}.get(value, unit)
+        unit = {"0": "runtime dependencies", "82,500": "fuzz cases, 0 crashes"}.get(value, unit)
         parts.append(text(x + 22, 504, unit, 19, QUIET))
     return svg(1280, 640, f"{NAME}: {TITLE}", *parts, corner=0)
 

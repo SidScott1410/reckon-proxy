@@ -1,11 +1,12 @@
-"""80,000 malformed inputs in four parts. Nothing may crash, and no budget hold may be left behind.
+"""82,500 malformed inputs in five parts. Nothing may crash, and no budget hold may be left behind.
 
     python benchmarks/fuzz.py             # about a minute; writes benchmarks/results/fuzz.json
 
-requests   bodies through the loop finder, the cost estimate and the secret guard
+requests   bodies through the loop finder, the cost estimate, the router and the secret guard
 replies    provider replies and stream events through the meter and the shared ledger
 stdio      JSON-RPC messages through `wrap` with every check on
-http       requests to a real gateway process, whose provider answers with malformed replies
+http       requests to a real gateway process that routes, whose provider answers with malformed replies
+remote     messages to a real `wrap-http` process, whose MCP server answers with malformed replies
 """
 
 import collections
@@ -27,18 +28,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 
-from mock_upstream import CLAUDE_USAGE, GPT_USAGE, RESPONSES_USAGE  # noqa: E402
+from mock_upstream import CLAUDE_USAGE, GEMINI_USAGE, GPT_USAGE, RESPONSES_USAGE  # noqa: E402
 from test_gateway import claude_turns, codex_turns, command, gpt_turns  # noqa: E402
+from test_gemini import talk  # noqa: E402
 
 from reckon_proxy import __version__  # noqa: E402
 from reckon_proxy import gateway as gw  # noqa: E402
 from reckon_proxy.ledger import StateDB  # noqa: E402
 from reckon_proxy.mcp_wrapper import Config, Guard  # noqa: E402
 from reckon_proxy.policy import CodePolicy, Policy  # noqa: E402
+from reckon_proxy.router import Router, assess  # noqa: E402
 from reckon_proxy.secrets import SecretGuard  # noqa: E402
 
 # Each HTTP case opens a connection to the provider, and 20,000 in a row would use up macOS's 16,384 local ports.
-CASES, HTTP_CASES, SEED = 25_000, 5_000, 7
+CASES, HTTP_CASES, REMOTE_CASES, SEED = 25_000, 5_000, 2_500, 7
 TOKEN = "gh" + "p_" + "a1B2" * 9  # not a real one
 JUNK = [None, True, 0, -3, 1.5, "", "x", [], {}, [1], ["a"], {"a": 1}, [None], {"type": "x"}, [{"type": []}],
         float("nan"), 10**400, "\ud800", TOKEN]  # fmt: skip
@@ -53,9 +56,15 @@ REPLIES = {
     gw.OPENAI: {"model": "gpt-4.1", "choices": [{"delta": {"content": "x"}}], "usage": GPT_USAGE},
     gw.ANTHROPIC: {"type": "message_start", "delta": {"text": "x"}, "usage": {"output_tokens": 3},
                    "message": {"model": "claude-opus-5-6", "usage": {**CLAUDE_USAGE, "output_tokens": 4}}},
+    gw.GOOGLE: {"candidates": [{"content": {"parts": [{"text": "x"}]}, "finishReason": "STOP", "groundingMetadata": {
+                    "webSearchQueries": ["a"], "groundingChunks": [{"maps": {}}]}}],
+                "usageMetadata": {**GEMINI_USAGE, "promptTokensDetails": [{"modality": "AUDIO", "tokenCount": 5}]}},
 }  # fmt: skip
-MODELS = {gw.ANTHROPIC: "claude-opus-5-6", gw.OPENAI: "gpt-4.1", gw.RESPONSES: "gpt-6.2-sol"}
-PATHS = {"/v1/messages": gw.ANTHROPIC, "/v1/chat/completions": gw.OPENAI, "/v1/responses": gw.RESPONSES}
+MODELS = {gw.ANTHROPIC: "claude-opus-5-6", gw.OPENAI: "gpt-4.1", gw.RESPONSES: "gpt-6.2-sol",
+          gw.GOOGLE: "gemini-3-flash-preview"}  # fmt: skip
+PATHS = {"/v1/messages": gw.ANTHROPIC, "/v1/chat/completions": gw.OPENAI, "/v1/responses": gw.RESPONSES,
+         "/v1beta/models/gemini-4-carbon:generateContent": gw.GOOGLE,
+         "/v1beta/models/gemini-4-carbon:streamGenerateContent": gw.GOOGLE}  # fmt: skip
 
 
 def places(value, path=()):
@@ -90,11 +99,13 @@ def bodies():
         gw.ANTHROPIC: {"messages": claude_turns(4), "tools": [{"type": "a"}]},
         gw.OPENAI: {"messages": gpt_turns(4), "tools": []},
         gw.RESPONSES: {"input": codex_turns([command(i) for i in range(4)]), "tools": [{"type": "web_search"}]},
+        gw.GOOGLE: {"contents": talk(4, ids=False), "generationConfig": {"maxOutputTokens": 9}},
     }
 
 
 def fuzz_requests(_tmp):
     rng, crashes, seeds, guard = random.Random(SEED), Crashes(), bodies(), SecretGuard(redact=True)
+    router = Router(gw.PriceBook())
     for _ in range(CASES):
         api = rng.choice(list(seeds))
         body = mutate(rng, seeds[api])
@@ -103,6 +114,9 @@ def fuzz_requests(_tmp):
             clean, _found = guard.clean(body)
             gw.add_warnings(gw.find_loops(api, clean, 3))
             gw.estimate_prompt_tokens(clean)
+            gw.max_output_tokens(clean)
+            history = gw.read_history(api, clean)
+            router.choose(MODELS[api], assess(history.said, history.turns, history.failures), "c", True)
             json.dumps(clean)
 
         crashes.run(case)
@@ -185,7 +199,7 @@ def fuzz_http(tmp):
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             with lock:
-                roll, reply = rng.random(), mutate(rng, REPLIES[PATHS.get(self.path, gw.OPENAI)])
+                roll, reply = rng.random(), mutate(rng, REPLIES[PATHS.get(self.path.partition("?")[0], gw.GOOGLE)])
             data = json.dumps(reply).encode()
             stream = roll < 0.4
             if stream:
@@ -205,7 +219,8 @@ def fuzz_http(tmp):
     log = open(tmp / "gateway.log", "w+")
     proc = subprocess.Popen(
         [sys.executable, "-m", "reckon_proxy.cli", "gateway", "--port", "0", "--state-db", str(db), "--budget-usd",
-         "1000000", "--redact-secrets", "--anthropic-upstream", url, "--openai-upstream", url], stderr=log,
+         "1000000", "--redact-secrets", "--route-policy", "auto", "--anthropic-upstream", url, "--openai-upstream", url,
+         "--google-upstream", url], stderr=log,
     )  # fmt: skip
     while not (found := re.search(r"listening on http://127\.0\.0\.1:(\d+)\n", (tmp / "gateway.log").read_text())):
         assert proc.poll() is None
@@ -252,16 +267,93 @@ def fuzz_http(tmp):
     return {"crashes": {k: n for k, n in crashes.items() if n}, "holds_left": left, "outcomes": dict(statuses)}
 
 
+def fuzz_remote(tmp):
+    """`wrap-http` must answer every message, stay up, and let no denied call or token through."""
+    rng, let_through, no_answer, outcomes = random.Random(SEED + 4), [], 0, collections.Counter()
+
+    class Server(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            message = json.loads(raw)
+            params = message.get("params")
+            denied = message.get("method") == "tools/call" and isinstance(params, dict) and params.get("name") == "drop"
+            if denied or TOKEN.encode() in raw or TOKEN in str(self.headers):
+                let_through.append(raw)
+            roll, result = rng.random(), {"content": [], "isError": True}
+            answer = {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
+            data = json.dumps(mutate(rng, answer) if roll < 0.6 else answer).encode()
+            stream = rng.random() < 0.5
+            if stream:
+                data = b"id: 1\nevent: message\ndata: " + data + b"\n\n" + data[: int(len(data) * roll)]
+            cut = roll > 0.95
+            self.send_response(200 if roll < 0.9 else 500)
+            self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+            self.send_header("Content-Length", str(len(data) + 50 * cut))
+            self.end_headers()
+            self.wfile.write(data)
+            self.close_connection = cut
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    server.handle_error = lambda *args: None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log = open(tmp / "remote.log", "w+")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "reckon_proxy.cli", "wrap-http", "--port", "0", "--redact-secrets", "--deny-tools",
+         "drop", "--state-db", str(tmp / "remote.db"), "--target-url", f"http://127.0.0.1:{server.server_address[1]}/mcp"],
+        stderr=log,
+    )  # fmt: skip
+    while not (found := re.search(r"listening on http://127\.0\.0\.1:(\d+)/", (tmp / "remote.log").read_text())):
+        assert proc.poll() is None
+    conn = http.client.HTTPConnection("127.0.0.1", int(found[1]), timeout=20)
+    for _ in range(REMOTE_CASES):
+        name = rng.choice(["echo", "drop", TOKEN])
+        message = {"jsonrpc": "2.0", "id": rng.choice([1, "a"]), "method": "tools/call",
+                   "params": {"name": name, "arguments": {"a": rng.choice(JUNK)}}}  # fmt: skip
+        data = json.dumps(mutate(rng, message) if rng.random() < 0.5 else message).encode()
+        if rng.random() < 0.05:
+            data = data[: rng.randrange(len(data))]
+        headers = {"Mcp-Session-Id": "s"} if rng.random() < 0.5 else {}
+        if rng.random() < 0.1:
+            headers[rng.choice(["Mcp-Name", "Mcp-Method", "Mcp-Param-A"])] = rng.choice(["echo", TOKEN, "=?base64?x?="])
+        try:
+            conn.request("POST", "/mcp", data, headers)
+            response = conn.getresponse()
+        except (OSError, http.client.HTTPException):
+            no_answer += 1
+            conn.close()
+            continue
+        try:
+            response.read()
+            outcomes[str(response.status)] += 1
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            outcomes["cut off by the server"] += 1
+    alive = proc.poll() is None
+    proc.terminate()
+    proc.wait(timeout=10)
+    log.seek(0)
+    crashes = {"no answer": no_answer, "traceback": log.read().count("Traceback"), "died": int(not alive)}
+    return {"crashes": {k: n for k, n in crashes.items() if n}, "tokens_let_through": len(let_through),
+            "outcomes": dict(outcomes)}  # fmt: skip
+
+
 def holds(db):
     return StateDB(db, "status").balance().reserved != 0
 
 
-PARTS = {"requests": fuzz_requests, "replies": fuzz_replies, "stdio": fuzz_stdio, "http": fuzz_http}
+PARTS = {"http": fuzz_http, "remote": fuzz_remote, "requests": fuzz_requests, "replies": fuzz_replies,
+         "stdio": fuzz_stdio}  # fmt: skip
+COUNTS = {"http": HTTP_CASES, "remote": REMOTE_CASES}
 
 
 def run(part):
     with tempfile.TemporaryDirectory() as folder:
-        return part, {"cases": HTTP_CASES if part == "http" else CASES, **PARTS[part](Path(folder))}
+        return part, {"cases": COUNTS.get(part, CASES), **PARTS[part](Path(folder))}
 
 
 if __name__ == "__main__":

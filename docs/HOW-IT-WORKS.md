@@ -2,7 +2,7 @@
 
 Every check, refusal code, client setup and limit. For the overview, see the [README](../README.md). For the numbers, see [Benchmarks](BENCHMARKS.md).
 
-[`wrap`](#wrap-tool-calls) · [`gateway`](#gateway-model-calls) · [One budget](#one-budget-for-both) · [Refusals](#refusals) · [Receipts](#receipts) · [Limits](#limits)
+[`wrap`](#wrap-tool-calls) · [`wrap-http`](#wrap-http-remote-mcp-servers) · [`gateway`](#gateway-model-calls) · [One budget](#one-budget-for-both) · [Refusals](#refusals) · [Receipts](#receipts) · [Limits](#limits)
 
 ## `wrap`: tool calls
 
@@ -55,7 +55,7 @@ Timestamps, durations, memory addresses and UUIDs are ignored when comparing err
 
 `--block-secrets` refuses a call whose arguments contain a credential, before the server sees it. `--redact-secrets` replaces it with `[REDACTED_SECRET]` and forwards the call. Both also work on `gateway`, where they cover the whole conversation, tool arguments and results included.
 
-They recognize Anthropic, OpenAI, GitHub, AWS and PyPI keys, other `sk-` keys, and PEM private keys. A password, or a key that's encoded or split up, has no shape to recognize and gets through.
+They recognize Anthropic, OpenAI, Google, GitHub, AWS and PyPI keys, other `sk-` keys, and PEM private keys. A password, or a key that's encoded or split up, has no shape to recognize and gets through.
 
 ### Policy
 
@@ -108,11 +108,39 @@ What it doesn't do:
 - **It knows what your command knows.** Without a test for it, a mistake goes through. A test that fails at random can refuse a good change.
 - **Your own edits can get in between.** If you save a file while a change is being tried, the result is about the files as they were.
 
+## `wrap-http`: remote MCP servers
+
+```bash
+reckon-proxy wrap-http --target-url https://mcp.example.com/mcp --port 4812 --state-db ~/.reckon.db --block-secrets
+```
+
+Then point the client at the same path on this machine:
+
+```bash
+claude mcp add --transport http remote http://127.0.0.1:4812/mcp
+```
+
+It applies the same budget, loop, secret and policy checks as `wrap`, with the same options, to a server you reach by URL. It works with the Streamable HTTP transport, with and without sessions, and with the older SSE transport.
+
+- **It listens on this machine only**, and refuses requests from web pages or under another host name, like `gateway`.
+- **The message that was checked is the one that's sent.** It's written out again, so a repeated key can't mean one thing to the proxy and another to the server. The headers that repeat the method and tool name have to agree with the message.
+- **Headers are checked for secrets too**, where a tool puts its arguments in them.
+- **It never leads the client elsewhere.** Redirects aren't followed or passed on, and an old-style server can only name an address of its own.
+- **If the client hangs up, the request to the server is dropped.** What was charged stays charged.
+
+The client's own `Authorization` header goes through. To keep the token from the agent, name the variable that holds it, and it replaces what the client sends:
+
+```bash
+reckon-proxy wrap-http --target-url https://mcp.example.com/mcp --bearer-env MCP_TOKEN
+```
+
+`--worktree-check` isn't offered, because the files of a remote server are somewhere else. A server that asks the client to sign in through OAuth names its own address, which some clients refuse because it isn't the local one. Use `--bearer-env` there.
+
 ## `gateway`: model calls
 
 `wrap` sees tool calls. `gateway` sees the model calls themselves, so it can count real tokens and real dollars.
 
-It proxies `/v1/messages`, `/v1/chat/completions` and `/v1/responses`, streaming or not, and listens on this machine only. It refuses requests that come from web pages, or that reach it under any name other than `127.0.0.1` or `localhost`. Unless you vault the key, your client's own credentials go through to the provider. The gateway doesn't store or log them.
+It proxies `/v1/messages`, `/v1/chat/completions`, `/v1/responses`, and Gemini's `generateContent` and `streamGenerateContent` under `/v1beta/models/` or `/v1/models/`, streaming or not, and listens on this machine only. It refuses requests that come from web pages, or that reach it under any name other than `127.0.0.1` or `localhost`. Unless you vault the key, your client's own credentials go through to the provider. The gateway doesn't store or log them.
 
 ### Connecting clients
 
@@ -120,6 +148,8 @@ It proxies `/v1/messages`, `/v1/chat/completions` and `/v1/responses`, streaming
 |---|---|
 | Claude Code, Anthropic SDKs | `ANTHROPIC_BASE_URL=http://127.0.0.1:4810` |
 | OpenAI SDKs | `OPENAI_BASE_URL=http://127.0.0.1:4810/v1` |
+| Gemini CLI | `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:4810`, signed in with an API key. Read from its source and not tried |
+| Google Gen AI SDK | `genai.Client(http_options={"base_url": "http://127.0.0.1:4810"})` |
 | Codex CLI | `codex -c openai_base_url=http://127.0.0.1:4810/v1`, after `codex login --with-api-key` |
 
 ### Vaulting the key
@@ -134,17 +164,60 @@ reckon-proxy gateway --upstream-key-env ANTHROPIC_API_KEY
 ANTHROPIC_API_KEY=sk-reckon-local ANTHROPIC_BASE_URL=http://127.0.0.1:4810 claude
 ```
 
-The gateway drops whatever key the client sends and puts in the real one. Use the option twice for both providers. If a key's prefix doesn't say whose it is, write `openai=VAR`. The key stays in memory, and never appears in a log, receipt or state database. Two limits: any program on this machine can use the gateway while it runs, and an agent running as the same user could read the variable from the gateway's process or your shell files.
+The gateway drops whatever key the client sends and puts in the real one. Repeat the option for each provider. If a key's prefix doesn't say whose it is, write `openai=VAR`. The key stays in memory, and never appears in a log, receipt or state database. Two limits: any program on this machine can use the gateway while it runs, and an agent running as the same user could read the variable from the gateway's process or your shell files.
 
 ### Metering, budget and loops
 
 **Metering.** Costs come from the token counts in each reply: input, output, cache reads, and 5-minute and 1-hour cache writes, at list prices checked on 2026-12-23. Long-prompt rates, fast mode, web and file searches, and hidden steps such as compaction are included. Set your own with `--price MODEL=IN,OUT[,CACHED]` in dollars per million tokens, or add `--live-prices` to fetch current ones through [tokenprice](https://github.com/SidScott1410/tokenprice), if you have it installed.
 
-**Budget.** Before forwarding, it estimates the cost of the input at the uncached price and holds that amount. If the total would pass the cap, the client gets a `429` that says the limit is yours and not the provider's. SDKs, Claude Code and Codex CLI don't retry it. With a budget set, a model without a known price is refused.
+**Gemini.** The counts come from `usageMetadata`: prompt, cached and output tokens, and thinking, which is billed as output. Audio, long prompts, flex and priority rates, and Google's half price on two Flash models until the end of 2026 are included. Searches are charged at $0.014 each, which is an estimate because the free allowance isn't visible. Options that could leave the counts out of a reply are refused or dropped. Stored caches, batches, embeddings and other Gemini methods are refused, because the gateway can't meter them.
+
+**Budget.** Before forwarding, it estimates the cost of the input at the uncached price and holds that amount. If the total would pass the cap, the client gets a `429` that says the limit is yours and not the provider's. SDKs, Claude Code and Codex CLI don't retry it. For Gemini it's a `400`, since Gemini CLI retries a `429`. With a budget set, a model without a known price is refused.
 
 **Loops.** The same rule as `wrap`, but it covers built-in tools too, because every tool result passes through. The third identical failure gets the warning. `--on-loop block` also stops the session if the same call fails once more, until you send a new message.
 
 **Receipt.** Ctrl-C prints the total and writes tokens and cost per model. `reckon-proxy verify` checks it.
+
+### Routing to a cheaper model
+
+```bash
+reckon-proxy gateway --route-policy auto --state-db ~/.reckon.db
+```
+
+The gateway sees the whole conversation before it's sent, so it can guess how hard the work is. It uses fixed rules and no model, so the same conversation always gets the same answer.
+
+| Level | When | Goes to |
+|---|---|---|
+| Easy | Every request is one small job, such as a rename or a typo, in up to 600 characters, with at most one file and little code | `claude-haiku-5-5`, `gpt-6-luna` or `gemini-3.5-flash-lite` |
+| Medium | Anything else | `claude-sonnet-5-6`, `gpt-6.1-terra` or `gemini-3.8-flash` |
+| Hard | More than 4,000 characters, four or more files, a lot of code, a stack trace, words about security or a big job such as a refactoring, 40 turns, or 3 failed tool calls | the model you asked for |
+
+`auto` routes easy and medium tasks. `conservative` routes easy ones only, and gives up on them after 15 turns or one failure. Set your own models with `--route-target`:
+
+```bash
+reckon-proxy gateway --route-policy auto --route-target easy=claude-haiku-5-5 --route-target medium=claude-sonnet-5-6
+```
+
+Add a base URL to use any server that speaks Chat Completions, such as Ollama or vLLM. It gets none of your keys. On this machine it counts as free, and elsewhere it needs a `--price`:
+
+```bash
+reckon-proxy gateway --route-policy conservative --route-target easy=qwen3-coder,http://127.0.0.1:11434/v1
+```
+
+**It only goes up.** A later message can make a task harder and never easier, because going back and forth would lose the provider's prompt cache. A loop also sends the conversation back to the model you asked for.
+
+**It falls back.** If the cheaper model can't be reached or answers with an error, the same request goes to the model you asked for, before the client sees anything. If a reply breaks off halfway, the client sees that, and the next request goes to the model you asked for. The conversation stays there, until the gateway restarts.
+
+**It never costs more per token.** A target is used only if every kind of token costs no more than on the model you asked for.
+
+**Savings** are in `status`, the web page and the receipt. What was spent is exact, from the provider's own counts. What it *would* have cost assumes the dearer model would have used the same number of tokens and the same cache, which nobody can know. The cost of a failed attempt isn't subtracted: it's part of the total spent.
+
+What it doesn't do:
+
+- **It doesn't know whether the answer is good.** We haven't measured quality. A wrong answer that raises no error goes unnoticed.
+- **It goes by words.** A hard question in plain words looks medium, and a harmless one about a password form looks hard.
+- **Some requests are never routed:** Responses API calls that store or continue a conversation at OpenAI, and Gemini calls that use a stored cache, because they're tied to a model.
+- **The cheaper model may not accept every option.** A refusal costs a moment, and the request then goes to the model you asked for.
 
 ## One budget for both
 
@@ -212,7 +285,7 @@ The first three carry `error.data.reason`, so a client can tell them apart witho
 
 | Status | Reason |
 |---|---|
-| `429` | over budget, or blocked as a loop |
+| `429` | over budget, or blocked as a loop. For Gemini, `400` |
 | `400` | a credential, or a model with no known price while a budget is set |
 | `403` | the request came from a web page, or under another host name |
 | `426` | a WebSocket connection, which the gateway can't meter |
@@ -267,6 +340,12 @@ The last two rows are real advantages for transcripts. If you use Claude Code, r
 - **After a `kill -9` of the proxy itself, the server may keep running.** Ctrl-C, SIGTERM and SIGHUP stop the server and the processes it started.
 - **macOS and Linux only**, for stdio servers. JSON-RPC batches, which MCP removed in 2025, are refused.
 
+### `wrap-http`
+
+- **It sees what goes through it.** A client that knows the server's real address can go around it.
+- **A lost connection can lose a cost.** If a server ends a reply early and the client never fetches the rest, the call counts as failed, and its charge stays.
+- **What's tested:** a mock server in all three versions of the transport, and the official Python SDK 2.4, client and server, over loopback. No hosted server, and no OAuth sign-in.
+
 ### `gateway`
 
 - **A reply can pass the cap.** Its length isn't known in advance, so requests already accepted run to the end. The next one is refused. `--reserve-output` closes that gap by holding the cost of the longest reply each request allows. Clients often allow far more than they use: Claude Code's limit holds about $2.60 per request on Opus, so this needs a larger budget.
@@ -276,4 +355,5 @@ The last two rows are real advantages for transcripts. If you use Claude Code, r
 - **OpenAI's APIs have no error flag on most tool results**, so there a failure is a result that starts like one (`Error:`, `Traceback`, `exit code 1`) or reports an exit code in Codex CLI's format. Newer models run Codex commands from a script. If that script prints only the output, the exit code is lost and so is the failure. Anthropic's flag is used as is.
 - **Some Responses API options are limited.** Background mode is refused, because its cost arrives after the reply. With `previous_response_id` the history stays at OpenAI, so loops can't be seen and the estimate before sending is too low, though the charge afterwards is right. Code interpreter and image generation are charged as estimates.
 - **It connects to the provider directly** and ignores `HTTPS_PROXY`.
-- **What's tested:** a mock provider, the official `anthropic` and `openai` Python SDKs, headless Claude Code, and headless Codex CLI 0.180, all without paid calls. Cursor, Windsurf and LangGraph are untested.
+- **Bedrock and Vertex AI aren't supported.** They use other addresses and signatures.
+- **What's tested:** a mock provider, the official `anthropic` and `openai` Python SDKs, headless Claude Code, and headless Codex CLI 0.180, all without paid calls. Gemini has only met the mock, written from Google's documentation. Cursor, Windsurf, LangGraph and Gemini CLI are untested.
