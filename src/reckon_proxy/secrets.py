@@ -31,6 +31,17 @@ _PATTERNS = {
     r"|(?:[A-Za-z0-9+/=]{16,}|\s|\\[nr])*+)",
 }
 
+# Text that a match has to contain. Looking for it first is much faster than running the pattern.
+_HINTS = {
+    "Anthropic key": ("sk-ant-",),
+    "OpenAI key": ("sk-proj-", "sk-svcacct-", "sk-admin-"),
+    "sk- key": ("sk-",),
+    "GitHub token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+    "AWS access key": ("AKIA", "ASIA"),
+    "PyPI token": ("pypi-",),
+    "private key": ("PRIVATE KEY",),
+}
+
 # What the provider itself produced and checks when it comes back. Changing it would break the conversation.
 _OPAQUE = {"signature", "encrypted_content", "thinking"}
 
@@ -39,11 +50,11 @@ _OPAQUE = {"signature", "encrypted_content", "thinking"}
 class SecretGuard:
     redact: bool = False  # mask instead of refusing
     known: Iterable[str] = ()  # exact values to look for as well, such as the key the gateway holds
-    _patterns: list[tuple[str, re.Pattern[str]]] = field(init=False, repr=False)
+    _patterns: list[tuple[str, tuple[str, ...], re.Pattern[str]]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._patterns = [(name, re.compile(pattern)) for name, pattern in _PATTERNS.items()]
-        self._patterns += [("gateway's own key", re.compile(re.escape(value))) for value in self.known]
+        self._patterns = [(name, _HINTS[name], re.compile(pattern)) for name, pattern in _PATTERNS.items()]
+        self._patterns += [("gateway's own key", (value,), re.compile(re.escape(value))) for value in self.known]
         self.known = ()
 
     def clean(self, value: Any) -> tuple[Any, list[str]]:
@@ -51,7 +62,9 @@ class SecretGuard:
         found: list[str] = []
 
         def mask(text: str) -> str:
-            for name, pattern in self._patterns:
+            for name, hints, pattern in self._patterns:
+                if not any(hint in text for hint in hints):
+                    continue
                 text, count = pattern.subn(MASK, text)
                 if count:
                     found.append(name)

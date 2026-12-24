@@ -174,6 +174,19 @@ def test_a_clean_exit_books_what_is_left(db):
     assert StateDB(db, "status").balance().spent == D("0.5")
 
 
+def test_garbage_from_outside_leaves_nothing_on_hold(db, client, gateway, upstream):
+    g = gateway("--state-db", str(db), "--budget-usd", "5")
+    upstream.usage = {"output_tokens": 10**30}
+    assert g.claude()[0].status == 200 and g.claude(stream=True)[0].status == 200
+    c = client("--state-db", str(db))
+    assert "result" in c.call("\ud800")
+    state = StateDB(db, "status")
+    state.settle(state.reserve("\ud800", D(1)), [("\ud800", D(10) ** 30, {})])
+    assert state.balance().reserved == 0
+    with pytest.raises(LedgerError, match="at most"):
+        state.set_budget(D(10) ** 9)
+
+
 def test_events_cannot_be_changed_or_removed(db):
     StateDB(db, "wrap").charge("t", D("0.1"))
     raw = sqlite3.connect(db)

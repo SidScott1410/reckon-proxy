@@ -232,8 +232,11 @@ def tokenprice_records() -> list[Any]:
     return [r for model in tokenprice.models() for r in tokenprice.all_for(model)]
 
 
+_MOST_TOKENS = 10**9  # far more than any request can use, so a larger count is garbage
+
+
 def _int(value: Any) -> int:
-    return value if isinstance(value, int) and value > 0 else 0
+    return value if isinstance(value, int) and 0 < value <= _MOST_TOKENS else 0
 
 
 def _dict(value: Any) -> dict[str, Any]:

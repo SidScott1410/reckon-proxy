@@ -25,6 +25,7 @@ from typing import Any
 BUSY_TIMEOUT_MS = 5000
 _APP_ID, _VERSION = 0x52504C31, 1  # "RPL1", so that another program's database is never written to
 _UNIT = Decimal(10) ** 12  # money is stored as whole picodollars: exact, and 64 bits hold about $9 million
+_MOST_USD = Decimal(1_000_000)  # for one amount, so that a wrong price can't overflow the total
 
 _SCHEMA = (
     """CREATE TABLE account (id INTEGER PRIMARY KEY CHECK (id = 1), budget INTEGER, spent INTEGER NOT NULL)""",
@@ -67,7 +68,12 @@ class Balance:
 
 
 def _units(usd: Decimal) -> int:
-    return int((usd * _UNIT).to_integral_value(rounding=ROUND_CEILING))
+    return int((min(usd, _MOST_USD) * _UNIT).to_integral_value(rounding=ROUND_CEILING))
+
+
+def _storable(name: str) -> str:
+    """JSON can carry half of a surrogate pair, which SQLite can't store."""
+    return name.encode("utf-8", "replace").decode()
 
 
 def _usd(units: int) -> Decimal:
@@ -205,7 +211,7 @@ class StateDB:
     ) -> None:
         db.execute(
             "INSERT INTO events (at, session, source, kind, name, amount, details) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (time.time(), self.session, source or self.source, kind, name, amount, json.dumps(details)),
+            (time.time(), self.session, source or self.source, kind, _storable(name), amount, json.dumps(details)),
         )
 
     def _spend(
@@ -240,7 +246,7 @@ class StateDB:
             if budget is not None and (committed >= budget or committed + amount > budget):
                 raise SharedOverBudget(_usd(committed), _usd(budget))
             cursor = db.execute(
-                "INSERT INTO holds (session, name, amount) VALUES (?, ?, ?)", (self.session, name, amount)
+                "INSERT INTO holds (session, name, amount) VALUES (?, ?, ?)", (self.session, _storable(name), amount)
             )
             assert cursor.lastrowid is not None
             return cursor.lastrowid
@@ -278,6 +284,8 @@ class StateDB:
             self._event(db, kind, name, 0, details)
 
     def _set_budget(self, db: sqlite3.Connection, usd: Decimal) -> None:
+        if usd > _MOST_USD:
+            raise LedgerError(f"a shared budget can be ${_MOST_USD:,} at most")
         db.execute("UPDATE account SET budget = ?", (_units(usd),))
         self._event(db, "budget_set", "", 0, {"budget_usd": float(usd)})
 
